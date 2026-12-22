@@ -47,7 +47,7 @@ dependencies = [
   "pybtex>=0.25,<1",
   # 6.21.4 fixes the parser loops and memory exhaustion of 32 advisories (GHSA-5849-834g-hvw5
   # and earlier); library audits, plans, and manual-fetch parse PDFs from outside sources.
-  "pypdf>=6.21.4,<7",
+  "pypdf>=6.21.4,<8",
   "PyYAML>=6.0,<7",
 ]
 
