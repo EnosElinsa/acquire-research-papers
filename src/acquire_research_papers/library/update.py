@@ -6,6 +6,7 @@ import math
 import re
 import shutil
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -99,13 +100,13 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
                 normalize = page_range_key if field == "pages" else title_key
                 if official.get(field) and normalize(fields.get(field)) != normalize(official[field]):
                     raise ValueError("replacement citation has stale or missing issue placement")
-    items, staged = [], {}
-    for item in candidates:
-        doi = item["doi"]
+
+    # The audit normalizes DOIs. Each needs only one fetch (including failures)
+    # and one observation per poll, regardless of the number of library copies.
+    requests, staged = {}, {}
+    for doi in official_by_doi:
         row = {"doi": doi, "status": "manual_required", "reason": "official_pair_required"}
-        if doi in staged:
-            row["status"] = "staged"
-        elif application is not None:
+        if application is not None:
             destination = output / "staged" / hashlib.sha256(doi.encode()).hexdigest()[:16]
             try:
                 delivered = application.fetch(doi, destination)
@@ -127,42 +128,43 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
                 row["status"] = "staged"
             except Exception as exc:
                 row["reason"] = type(exc).__name__
-        items.append(row)
+        requests[doi] = row
 
-    def queue() -> None:
-        pending = [row for row in items if row["status"] != "staged"]
+    def queue(rows: Iterable[dict]) -> None:
+        pending = {(row["doi"], row["reason"]): row for row in rows if row["status"] != "staged"}
         if pending:
-            write_csv(output / "manual-download.csv", pending, ["doi", "status", "reason"])
+            write_csv(output / "manual-download.csv", list(pending.values()),
+                      ["doi", "status", "reason"])
         else:
             (output / "manual-download.csv").unlink(missing_ok=True)
 
-    queue()
+    queue(requests.values())
     deadline = time.monotonic() + timeout
     previous_hashes: dict[str, tuple[str, str]] = {}
-    while watch is not None and any(row["status"] != "staged" for row in items):
+    while watch is not None and len(staged) < len(requests):
         found = scan_library(Path(watch))["items"]
         matches: dict[str, Any] = {}
         for entry in found:
             if entry["status"] == "paired":
                 matches.setdefault(entry["doi"], []).append(entry)
-        for row in items:
-            if row["status"] == "staged" or len(matches.get(row["doi"], [])) != 1:
-                previous_hashes.pop(row["doi"], None)
+        current_hashes: dict[str, tuple[str, str]] = {}
+        for doi, row in requests.items():
+            if doi in staged or len(matches.get(doi, [])) != 1:
                 continue
-            entry = matches[row["doi"]][0]
+            entry = matches[doi][0]
             hashes = (entry["pdf_sha256"], entry["bib_sha256"])
             if all(baseline.get(entry[suffix]) == entry[suffix + "_sha256"] for suffix in ("pdf", "bib")):
                 row["reason"] = "preexisting_download_use_explicit_import"
-                previous_hashes.pop(row["doi"], None)
                 continue
             # Require two consecutive stable observations before staging user downloads.
-            if previous_hashes.get(row["doi"]) == hashes:
+            current_hashes[doi] = hashes
+            if previous_hashes.get(doi) == hashes:
                 try:
-                    validate_replacement(Path(entry["pdf"]), Path(entry["bib"]), row["doi"])
+                    validate_replacement(Path(entry["pdf"]), Path(entry["bib"]), doi)
                 except ValueError:
                     row["reason"] = "download_identity_or_version_requires_verification"
                     continue
-                destination = output / "staged" / hashlib.sha256(row["doi"].encode()).hexdigest()[:16]
+                destination = output / "staged" / hashlib.sha256(doi.encode()).hexdigest()[:16]
                 destination.mkdir(parents=True, exist_ok=True)
                 pair = {}
                 for suffix in ("pdf", "bib"):
@@ -178,14 +180,16 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
                     pair[suffix] = str(target)
                 if entry.get("provenance"):
                     pair["provenance"] = entry["provenance"]
-                staged[row["doi"]] = stage_provenance(pair, row["doi"], destination)
+                staged[doi] = stage_provenance(pair, doi, destination)
                 row.update(status="staged", reason="user_downloaded_pair")
-            previous_hashes[row["doi"]] = hashes
-        queue()
-        if time.monotonic() >= deadline or all(row["status"] == "staged" for row in items):
+        previous_hashes = current_hashes
+        queue(requests.values())
+        if time.monotonic() >= deadline or len(staged) == len(requests):
             break
         time.sleep(min(poll_interval, max(0, deadline - time.monotonic())))
     actions = []
+    # A changed target must only invalidate its own copy of the shared request.
+    items = [requests[item["doi"]].copy() for item in candidates]
     for item, row in zip(candidates, items, strict=True):
         if row["status"] != "staged":
             continue
@@ -214,7 +218,7 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
             replacements.append(action)
         else:
             actions.extend(replacements)
-    queue()
+    queue(items)
     plan = output / "plan.json"
     save_plan(actions, source_root=output / "staged", target_root=root,
               output=plan, mode="update")

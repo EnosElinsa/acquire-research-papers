@@ -251,6 +251,39 @@ def test_a_file_matching_two_queued_papers_is_never_assigned(tmp_path):
     assert "more than one paper in the queue" in outcomes[titles[1]].message
 
 
+@pytest.mark.parametrize("shared_at", [1, 3])
+def test_watch_shared_pdf_cannot_become_unique_after_import(tmp_path, shared_at):
+    store = make_selection(tmp_path / "selection", TITLES[:2])
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    delivered = []
+    now = 0.0
+
+    def sleeper(seconds):
+        nonlocal now
+        now += seconds
+        if now == 1:
+            write_pdf(downloads / "alpha.pdf", TITLES[0])
+            write_bib(downloads / "alpha.bib", TITLES[0])
+            write_bib(downloads / "beta.bib", TITLES[1])
+        # Exercise both a cached match and a file arriving after Alpha was imported.
+        if now == shared_at:
+            write_pdf(downloads / "shared.pdf", " and ".join(TITLES[:2]))
+        if now == 5:
+            write_pdf(downloads / "beta.pdf", TITLES[1])
+
+    session = ManualQueueSession(
+        store.records,
+        deliver=lambda record, selection: delivered.append(selection.source_pdf.name),
+        opener=lambda url: True,
+        monotonic=lambda: now,
+        sleeper=sleeper,
+    )
+    outcomes = session.watch(downloads, timeout_seconds=10, open_browser=False)
+    assert delivered == ["alpha.pdf", "beta.pdf"]
+    assert all(item.status == "imported" for item in outcomes)
+
+
 def test_queue_requires_a_finished_acquisition(tmp_path, capsys):
     store, delivery = acquired(tmp_path)
     manifest = delivery / "delivery-manifest.json"

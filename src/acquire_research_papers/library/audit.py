@@ -43,11 +43,13 @@ def _doi_token(value: str) -> str | None:
 
 
 def read_bib(path: Path) -> tuple[dict, str]:
+    """Parse the citation. An entry-key DOI still needs independent confirmation."""
     raw = path.read_bytes()
     text, encoding = decode_bibtex_bytes(raw)
     parsed = parse_bibtex(text)
     fields: dict[str, Any] = dict(parsed.fields)
-    fields["doi"] = normalize_doi(fields.get("doi"))
+    fields["doi"] = parsed.doi_candidate
+    fields["doi_from_key"] = bool(fields["doi"] and not normalize_doi(parsed.fields.get("doi")))
     fields["title"] = re.sub(r"[{}]", "", fields.get("title", ""))
     fields["venue"] = fields.get("journal") or fields.get("booktitle") or ""
     fields["entry_type"] = parsed.entry_type
@@ -97,7 +99,7 @@ def scan_library(directory: Path | str) -> dict:
         if len(identifiers) == 1:
             pdf_by_doi[identifiers[0]].append(path)
     # One flat library may have thousands of records. Index each proof only once.
-    proofs: dict[tuple[Path, str, str], list[tuple[Path, list[Path], str]]] = defaultdict(list)
+    proofs: dict[tuple[Path, str], list[tuple[str, Path, list[Path], str]]] = defaultdict(list)
     for path in paths:
         if not path.name.casefold().endswith("provenance.json"):
             continue
@@ -106,8 +108,8 @@ def scan_library(directory: Path | str) -> dict:
             doi = normalize_doi(proof.get("metadata", {}).get("doi"))
             matches = pdf_by_hash.get((path.parent, proof.get("pdf_sha256")))
             if doi and matches and isinstance(proof.get("bibtex_sha256"), str):
-                key = path.parent, proof["bibtex_sha256"], doi
-                proofs[key].append((path, matches, str(proof.get("bibtex_source", "manual_import"))))
+                key = path.parent, proof["bibtex_sha256"]
+                proofs[key].append((doi, path, matches, str(proof.get("bibtex_source", "manual_import"))))
         except (AttributeError, TypeError, ValueError):
             continue
     items = []
@@ -117,6 +119,10 @@ def scan_library(directory: Path | str) -> dict:
                                 "doi": None, "status": "ambiguous", "citation_source": "manual_import"}
         try:
             fields, encoding = read_bib(bib)
+            candidate = fields["doi"]
+            from_key = fields.pop("doi_from_key")
+            if from_key:
+                fields["doi"] = None
             item.update(local=fields, doi=fields["doi"], encoding=encoding)
         except Exception as exc:
             item["diagnostic"] = clean(str(exc))
@@ -124,10 +130,13 @@ def scan_library(directory: Path | str) -> dict:
             continue
         candidates = pdf_by_stem.get(str(bib.with_suffix("")).casefold(), [])
         pairing = "filename"
-        bound = proofs.get((bib.parent, item["bib_sha256"], item["doi"]))
+        records = proofs.get((bib.parent, item["bib_sha256"]), [])
+        # A key needs corroboration. Keep conflicting proofs visible even when
+        # PDF text appears to agree with the key.
+        bound = records if from_key else [r for r in records if r[0] == candidate]
         if bound:
-            provenance, proven, citation_source = bound[0]
-            if any(other != proven for _, other, _ in bound[1:]):
+            _, provenance, proven, citation_source = bound[0]
+            if any(other != proven for _, _, other, _ in bound[1:]):
                 item["diagnostic"] = "conflicting provenance records match different PDFs"
                 items.append(item)
                 continue
@@ -135,8 +144,8 @@ def scan_library(directory: Path | str) -> dict:
             pairing = "hash_bound_provenance"
             item.update(provenance=str(provenance), provenance_sha256=digest(provenance),
                         citation_source=citation_source)
-        if not candidates and item["doi"]:
-            candidates = pdf_by_doi.get(item["doi"], [])
+        if not candidates and candidate:
+            candidates = pdf_by_doi.get(candidate, [])
             pairing = "exact_pdf_doi"
         if len(candidates) > 1:
             item["diagnostic"] = "multiple PDFs match the citation"
@@ -148,13 +157,15 @@ def scan_library(directory: Path | str) -> dict:
                         pairing_evidence=pairing)
             used.add(str(pdf))
             identifiers = evidence[str(pdf)]["dois"]
-            if evidence[str(pdf)].get("error"):
+            if any(doi != candidate for doi, _, _, _ in bound):
+                item.update(status="ambiguous", diagnostic="provenance and BibTeX entry key DOI conflict")
+            elif evidence[str(pdf)].get("error"):
                 item["status"] = "invalid_pdf"
-            elif identifiers and item["doi"] and item["doi"] not in identifiers:
+            elif identifiers and candidate and candidate not in identifiers:
                 item.update(status="ambiguous", diagnostic="PDF and BibTeX DOI conflict")
             elif len(identifiers) > 1 and pairing != "hash_bound_provenance":
                 item.update(status="ambiguous", diagnostic="multiple PDF DOI identities require confirmation")
-            elif not item["doi"]:
+            elif not candidate or (from_key and not identifiers and not bound):
                 item.update(status="ambiguous", diagnostic="citation has no stable DOI identity")
             elif (not identifiers and pairing != "hash_bound_provenance"
                   and (not re.search(r"\w", fields.get("title", ""))
@@ -162,8 +173,11 @@ def scan_library(directory: Path | str) -> dict:
                        != re.sub(r"\W", "", fields.get("title", "")).casefold())):
                 item.update(status="ambiguous", diagnostic="PDF identity requires confirmation; filename alone is insufficient")
             else:
+                item["doi"] = fields["doi"] = candidate
                 item["status"] = "paired"
-                item["identity_confidence"] = "pdf_doi" if identifiers else "citation_and_filename"
+                item["identity_confidence"] = ("pdf_doi" if identifiers else
+                                               "hash_bound_provenance" if bound else
+                                               "citation_and_filename")
             page_range = re.fullmatch(r"(\d+)\s*[-–]+\s*(\d+)", str(fields.get("pages", "")))
             if (fields.get("entry_type") in {"incollection", "inproceedings"} and page_range
                     and evidence[str(pdf)].get("pages", 0) > max(50, int(page_range[2]) - int(page_range[1]) + 6)):

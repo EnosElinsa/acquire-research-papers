@@ -1,8 +1,8 @@
 """One user session for every paper in an acquisition's manual-download queue.
 
 The user downloads official PDFs and raw BibTeX files in any order. Each new file is checked
-against every paper still waiting, and a paper is imported as soon as exactly one verified PDF
-and one verified BibTeX identify it. Files that match more than one waiting paper are never
+against every paper in this session, and a paper is imported as soon as exactly one verified PDF
+and one verified BibTeX identify it. Files that match more than one queued paper are never
 assigned, and distinct valid duplicates leave the paper for an explicit single-paper import.
 """
 from __future__ import annotations
@@ -195,7 +195,8 @@ class ManualQueueSession:
         if cached is not None and cached.state == state:
             return cached
         kind = ManualDownloadWatcher._kind(path) or ""
-        waiting = self._waiting()
+        # Completing an import cannot make a shared file unique, even if it arrives later.
+        papers = self._papers.values()
         matches: set[str] = set()
         digest: str | None = None
         try:
@@ -203,12 +204,12 @@ class ManualQueueSession:
                 text = read_pdf_identity_text(path)
                 matches = {
                     paper.record.selection_id
-                    for paper in waiting
+                    for paper in papers
                     if pdf_identity_matches(text, paper.document)
                 }
             elif kind == "bibtex":
                 parsed = parse_bibtex(decode_bibtex_bytes(path.read_bytes())[0])
-                for paper in waiting:
+                for paper in papers:
                     try:
                         bibtex_matches(parsed, paper.document, allow_next_issue_year=True)
                     except ValueError:
@@ -231,15 +232,11 @@ class ManualQueueSession:
             classified = self._classify(path, files[path])
             if classified.digest is None:
                 continue
-            owners = classified.matches & waiting
-            for key in owners:
+            for key in classified.matches & waiting:
                 self._papers[key].seen.add(classified.kind)
-                self._papers[key].shares_a_file |= len(owners) > 1
-            if len(owners) != 1:
-                # A file that identifies several waiting papers is never assigned to one.
-                continue
-            (key,) = owners
-            candidates[key][classified.kind].setdefault(classified.digest, path)
+                self._papers[key].shares_a_file |= len(classified.matches) > 1
+                if len(classified.matches) == 1:
+                    candidates[key][classified.kind].setdefault(classified.digest, path)
         for key in self._order:
             if key not in candidates:
                 continue

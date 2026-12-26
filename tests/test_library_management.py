@@ -670,22 +670,78 @@ def test_rollback_after_chapter_source_archive_is_removed(tmp_path):
     assert not any(Path(action["target"]).exists() for action in plan["actions"])
 
 
-def test_watch_needs_consecutive_matching_observations(tmp_path, monkeypatch):
-    from acquire_research_papers.library import update
+@pytest.mark.parametrize("copies,polls,stable", [
+    (1, [True, False, True], False),
+    (2, [True], False),
+    (2, [True, False, True], False),
+    (2, [True, True], True),
+])
+def test_watch_needs_consecutive_matching_observations(tmp_path, monkeypatch, copies, polls, stable):
+    from acquire_research_papers.library import apply_plan, update
 
     root, incoming = tmp_path / "library", tmp_path / "incoming"
-    pair(root)
-    (root / "paper.pdf").unlink()
+    for n in range(copies):
+        pair(root, f"paper{n}")
+        (root / f"paper{n}.pdf").unlink()
     pair(incoming)
     snapshot = update.scan_library(incoming)
-    polls = iter([{"items": []}, snapshot, {"items": []}, snapshot])
-    monkeypatch.setattr(update, "scan_library", lambda _: next(polls))
+    empty = {"items": []}
+    snapshots = iter([empty, *(snapshot if present else empty for present in polls)])
+    monkeypatch.setattr(update, "scan_library", lambda _: next(snapshots))
     now = [0.0]
     monkeypatch.setattr(update.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(update.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
     result = update.update_library(root, output=tmp_path / "updates", metadata={},
-                                   watch=incoming, timeout=2, poll_interval=1)
-    assert result["status"] == "manual_required"
+                                   watch=incoming, timeout=len(polls) - 1, poll_interval=1)
+    expected = "staged" if stable else "manual_required"
+    assert result["status"] == expected
+    assert [item["status"] for item in result["items"]] == [expected] * copies
+    actions = json.loads(Path(result["plan"]).read_text(encoding="utf-8"))["actions"]
+    assert len(actions) == (copies * 3 if stable else 0)
+    if stable:
+        assert len({action["source"] for action in actions}) == 3
+        assert len({action["target"] for action in actions}) == copies * 3
+        assert apply_plan(result["plan"])["status"] == "applied"
+        assert len(list(root.glob("*.pdf"))) == copies
+        assert apply_plan(result["plan"], rollback=True)["status"] == "rolled_back"
+        assert not list(root.glob("*.pdf"))
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_duplicate_dois_share_one_fetch_but_check_each_target(tmp_path, fail):
+    import csv
+    from types import SimpleNamespace
+    from acquire_research_papers.library import update_library
+
+    root = tmp_path / "library"
+    for name, doi in (("a", "10.1234/TEST"), ("b", "10.1234/test")):
+        pair(root, name, doi)
+        (root / f"{name}.pdf").unlink()
+    calls = []
+
+    class App:
+        def fetch(self, doi, output):
+            calls.append(doi)
+            if fail:
+                raise OSError("fetch failed")
+            pair(output)
+            (root / "a.bib").write_bytes(b"local edits")
+            return SimpleNamespace(pdf=output / "paper.pdf", bibtex=output / "paper.bib")
+
+    result = update_library(root, output=tmp_path / "updates", application=App(), metadata={})
+    assert calls == ["10.1234/test"]
+    rows = result["items"]
+    actions = json.loads(Path(result["plan"]).read_text(encoding="utf-8"))["actions"]
+    with Path(result["manual_queue"]).open(encoding="utf-8-sig", newline="") as handle:
+        assert list(csv.DictReader(handle)) == [rows[0]]
+    if fail:
+        assert [row["reason"] for row in rows] == ["OSError", "OSError"]
+        assert not actions
+    else:
+        assert rows[0]["reason"] == "library_changed_since_audit"
+        assert rows[1]["status"] == "staged"
+        assert {Path(action["target"]).name for action in actions} == {
+            "b.bib", "b.pdf", "b.provenance.json"}
 
 
 def test_bibtex_journal_number_and_article_number_are_distinct(tmp_path):

@@ -9,7 +9,7 @@ from typing import Any
 
 from pybtex.database import parse_string
 
-from acquire_research_papers.models import PaperMetadata, normalize_doi
+from acquire_research_papers.models import PaperMetadata, doi_reference, normalize_doi
 
 
 class BibMissing(ValueError):
@@ -37,6 +37,11 @@ class ParsedBibliography:
     fields: dict[str, str]
     author_surnames: tuple[str, ...]
     raw: str
+
+    @property
+    def doi_candidate(self) -> str | None:
+        """Springer chapter keys can carry a DOI. Corroborate it before use."""
+        return normalize_doi(self.fields.get("doi")) or doi_reference(self.key)
 
 
 def _normalized_text(value: str) -> str:
@@ -130,10 +135,7 @@ def _venue_equivalent(expected: str, actual: str) -> bool:
 
 def verify_bibliography(metadata: PaperMetadata, parsed: ParsedBibliography) -> None:
     fields = parsed.fields
-    actual_doi = normalize_doi(fields.get("doi"))
-    if actual_doi is None and metadata.doi and normalize_doi(parsed.key) == metadata.doi:
-        # Springer's chapter exports carry the DOI only as the entry key.
-        actual_doi = metadata.doi
+    actual_doi = parsed.doi_candidate
     if metadata.doi and actual_doi != metadata.doi:
         raise MetadataMismatch(f"DOI mismatch: expected {metadata.doi}, got {actual_doi or 'missing'}")
 

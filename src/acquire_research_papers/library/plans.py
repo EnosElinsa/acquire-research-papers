@@ -15,7 +15,7 @@ from pathlib import Path
 from pypdf import PdfReader, PdfWriter
 
 from acquire_research_papers.bibliography import decode_bibtex_bytes, parse_bibtex
-from acquire_research_papers.models import normalize_doi
+from acquire_research_papers.models import doi_reference, normalize_doi
 from .audit import scan_library
 from .metadata import clean, digest, read_json, write_json
 
@@ -108,7 +108,13 @@ def plan_library(directory: Path | str, destination: Path | str, *, output: Path
     if metadata:
         metadata = {normalize_doi(k): v for k, v in metadata.items()}
     actions, diagnostics = [], []
+    # A book may itself mention the chapter DOI. Never import the entire book
+    # as that chapter in addition to the explicit page extraction below.
+    chapter_citations = {(source_root / chapter["bib_file"]).resolve()
+                         for chapter in chapters or [] if chapter.get("bib_file")}
     for item in report["items"]:
+        if item.get("bib") and Path(item["bib"]) in chapter_citations:
+            continue
         if item["status"] != "paired":
             diagnostics.append({"source": item.get("bib") or item.get("pdf"),
                                 "status": "skipped", "reason": item["status"]})
@@ -166,7 +172,8 @@ def plan_library(directory: Path | str, destination: Path | str, *, output: Path
             else:
                 bib = str(chapter["bib"]).encode("utf-8")
             parsed = parse_bibtex(decode_bibtex_bytes(bib)[0])
-            if normalize_doi(parsed.fields.get("doi")) != normalize_doi(chapter["doi"]):
+            chapter_doi = doi_reference(chapter["doi"])
+            if not chapter_doi or parsed.doi_candidate != chapter_doi:
                 raise ValueError("chapter citation DOI does not match explicit chapter identity")
             def key(value):
                 return re.sub(r"\W", "", str(value)).casefold()
@@ -185,13 +192,13 @@ def plan_library(directory: Path | str, destination: Path | str, *, output: Path
             with staged_pdf.open("xb") as stream:
                 writer.write(stream)
             staged_bib.write_bytes(bib)
-            stem = _destination_stem(chapter, target_root, reserved, chapter["doi"])
+            stem = _destination_stem(chapter, target_root, reserved, chapter_doi)
             provenance = {"kind": "derived_chapter", "source_book": str(book),
                           "source_book_sha256": digest(book), "page_range": [start, end],
-                          "chapter_doi": normalize_doi(chapter["doi"]),
+                          "chapter_doi": chapter_doi,
                           "bibtex_source": "manual_import" if citation_file else "manual_import_text",
                           "bibtex_sha256": digest(staged_bib), "pdf_sha256": digest(staged_pdf),
-                          "metadata": {"doi": normalize_doi(chapter["doi"])}}
+                          "metadata": {"doi": chapter_doi}}
             if citation_file:
                 provenance.update(citation_source_file=str(citation_file),
                                   citation_source_sha256=digest(citation_file))
@@ -201,7 +208,7 @@ def plan_library(directory: Path | str, destination: Path | str, *, output: Path
                 suffix = ".provenance.json" if path == staged_provenance else path.suffix
                 actions.append({"operation": "copy", "source": str(path),
                     "target": str(target_root / (stem + suffix)), "sha256": digest(path),
-                    "doi": normalize_doi(chapter["doi"]), "provenance": provenance})
+                    "doi": chapter_doi, "provenance": provenance})
     return save_plan(actions, source_root=source_root, target_root=target_root,
                      output=output, mode=mode, diagnostics=diagnostics)
 
