@@ -2,6 +2,14 @@
 
 All notable changes to this project are recorded here, newest first. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0 a minor release can change behavior, so read its entry before updating. Every release is published with its wheel, skill ZIP, and `SHA256SUMS` on the [releases page](https://github.com/EnosElinsa/acquire-research-papers/releases).
 
+## 0.17.1 — 2026-12-26
+
+- Fixed paper identity across discovery, selection and list downloads. URL paths and query values retain case, so distinct OpenReview IDs no longer collapse into one record. DOI matching remains case-insensitive. Use `--fresh` for candidate lists from earlier versions that may have lost records. Newly frozen URL-only selections can have different IDs. Keep existing frozen files with their original runs.
+- Candidate searches now retain completed venue/year coverage on resume. When a source returns a mix of successful and failed keyword queries, only failed queries repeat. Duplicate queries are skipped.
+- Fixed a race when the last parallel search finishes during polling. Reject non-finite provider timeouts.
+- List downloads record malformed URLs and unreadable delivered files as individual errors, preserve the last ledger on immediate interruption, and serialize each row once while keeping atomic checkpoints.
+- Allow pypdf 7 alongside supported 6.x versions. Refresh the development lock, including pypdf 7.4.2 and httpx 0.29.0.
+
 ## 0.17.0 — 2026-11-06
 
 Changes from a user report of a topic search for IEEE path-planning surveys on Windows in Kiro (0.16.1).

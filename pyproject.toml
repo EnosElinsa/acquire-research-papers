@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "acquire-research-papers"
-version = "0.17.0"
+version = "0.17.1"
 description = "Agent skill and CLI for verified research-paper acquisition, auditable corpus discovery, literature research, and local PDF/BibTeX library management"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -47,7 +47,7 @@ dependencies = [
   "pybtex>=0.25,<1",
   # 6.21.4 fixes the parser loops and memory exhaustion of 32 advisories (GHSA-5849-834g-hvw5
   # and earlier); library audits, plans, and manual-fetch parse PDFs from outside sources.
-  "pypdf>=6.21.4,<7",
+  "pypdf>=6.21.4,<8",
   "PyYAML>=6.0,<7",
 ]
 

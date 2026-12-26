@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 import re
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from acquire_research_papers.acquisition.base import SourceDocument
 from acquire_research_papers.acquisition.manual_handoff import validate_manual_pair
@@ -15,7 +15,7 @@ from acquire_research_papers.contracts import validate_contract
 from acquire_research_papers.artifacts import sanitize_artifact_value
 from acquire_research_papers.discovery.contracts import CandidateMetadata, DiscoveryRequest
 from acquire_research_papers.discovery.coordinator import DiscoveryCoordinator
-from acquire_research_papers.models import PaperMetadata, normalize_doi
+from acquire_research_papers.models import PaperMetadata, normalize_doi, normalize_paper_url
 from acquire_research_papers.run_context import artifact_reference, content_hash
 from acquire_research_papers.selection import SelectionStore, build_selection_records
 
@@ -61,8 +61,7 @@ def resolve_identity(record: Mapping | str) -> dict:
             dois.add(doi)
             official = None
         else:
-            official = urlunsplit((url.scheme.casefold(), url.netloc.casefold(),
-                                  url.path.rstrip("/"), url.query, ""))
+            official = normalize_paper_url(str(official))
             official = sanitize_artifact_value(official)
     ambiguous = len(dois) > 1
     doi = next(iter(dois)) if len(dois) == 1 else None

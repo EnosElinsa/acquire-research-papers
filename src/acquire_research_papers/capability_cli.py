@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, replace
 import io
 import json
+import math
 from pathlib import Path
 
 from acquire_research_papers.artifacts import atomic_write_bytes, sanitize_artifact_value, sha256_file
@@ -16,7 +17,7 @@ from acquire_research_papers.capabilities import (
 from acquire_research_papers.credentials import ApiKeyLoadError
 from acquire_research_papers.contracts import validate_contract
 from acquire_research_papers.discovery.contracts import (
-    CandidateMetadata, DiscoveryRequest, QueryFilters,
+    CandidateMetadata, CoverageSlice, DiscoveryRequest, QueryFilters,
 )
 from acquire_research_papers.discovery.coordinator import candidate_identity
 from acquire_research_papers.discovery.providers import matches_query_filters, query_filters
@@ -165,7 +166,8 @@ def _write(path: Path, value) -> None:
 
 def request_for(query: str | Sequence[str], *, venues=(), years=(), maximum=100,
                 filters: QueryFilters | None = None) -> DiscoveryRequest:
-    queries = [query] if isinstance(query, str) else [value for value in query if value.strip()]
+    values = [query] if isinstance(query, str) else query
+    queries = list(dict.fromkeys(value.strip() for value in values if value.strip()))
     if not queries:
         raise ValueError("--query must not be empty")
     if maximum < 1 or any(year < 1000 or year > 9999 for year in years):
@@ -180,7 +182,7 @@ def request_for(query: str | Sequence[str], *, venues=(), years=(), maximum=100,
 
 def _previous_candidates(
     output: Path | None, fingerprint: str,
-) -> tuple[tuple[CandidateMetadata, ...], frozenset[str]] | None:
+) -> tuple[tuple[CandidateMetadata, ...], frozenset[str], tuple[CoverageSlice, ...]] | None:
     """The records and finished sources of an earlier run of the same search, if any."""
     if output is None or not output.is_file():
         return None
@@ -188,9 +190,20 @@ def _previous_candidates(
         payload = json.loads(output.read_text(encoding="utf-8"))
         if not isinstance(payload, dict) or payload.get("search_fingerprint") != fingerprint:
             return None
+        if not isinstance(payload["records"], list):
+            return None
         records = tuple(CandidateMetadata.from_dict(record) for record in payload["records"])
-        return records, frozenset(str(label) for label in payload.get("completed_sources", ()))
-    except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+        labels = payload.get("completed_sources", [])
+        if not isinstance(labels, list) or not all(isinstance(s, str) for s in labels):
+            return None
+        completed = frozenset(labels)
+        coverage = tuple(CoverageSlice(**item) for item in payload.get("coverage", ()))
+        if any(not isinstance(item.venue, str) or not isinstance(item.provider_id, str)
+               or type(item.year) is not int for item in coverage):
+            return None
+        return records, completed, tuple(item for item in coverage
+                                         if item.state == "complete" and item.label in completed)
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError):
         return None  # an unreadable earlier output is searched again from scratch
 
 
@@ -348,8 +361,8 @@ def dispatch(args, *, application=None) -> dict:
                        "next_actions": [{"action": "review", "identity": key,
                                          "policy": args.policy} for key in outstanding]}
         elif args.command == "discover":
-            if args.provider_timeout <= 0:
-                raise ValueError("--provider-timeout must be positive")
+            if not math.isfinite(args.provider_timeout) or args.provider_timeout <= 0:
+                raise ValueError("--provider-timeout must be positive and finite")
             filters = query_filters(publication_types=args.type, doi_prefixes=args.doi_prefix,
                                     issns=[*args.issn, *preset_issns(args.preset)],
                                     title_terms=args.title_term)
@@ -364,7 +377,7 @@ def dispatch(args, *, application=None) -> dict:
                 # Same search into the same output: keep what earlier runs found and query
                 # again only the sources that did not finish.
                 request = request.with_completed_slices(previous[1]).with_seed_candidates(
-                    previous[0])
+                    previous[0]).with_seed_coverage(previous[2])
             service = app()
             coordinator = service.candidate_coordinator or service.discovery_coordinator
             if coordinator is None:
@@ -379,11 +392,13 @@ def dispatch(args, *, application=None) -> dict:
                                       keep_unmatched=args.keep_unmatched,
                                       prefer_named_reviews="review" in filters.publication_types)
             # Abstract lookups are not kept as finished: they run again for new candidates.
+            labels = request.completed_slices.union(batch.complete_slice_labels)
             completed_sources = sorted(
-                label for label in set(request.completed_slices) | set(batch.complete_slice_labels)
-                if not label.endswith(":doi-batch"))
+                label for label in labels if not label.endswith(":doi-batch")
+                and not (":query:" in label and label.partition(":query:")[0] in labels))
+            coverage = {r.label: r for r in (*request.seed_coverage, *batch.coverage)}
             payload = {"records": [r.to_dict() for r in records],
-                "coverage": [asdict(r) for r in batch.coverage],
+                "coverage": [asdict(r) for r in coverage.values()],
                 "diagnostics": [asdict(r) for r in batch.diagnostics],
                 "filters": {"queries": searched["queries"], "years": searched["years"],
                             **({"venues": searched["venues"]} if args.venue else {}),

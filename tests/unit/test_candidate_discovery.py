@@ -15,6 +15,7 @@ from acquire_research_papers.capability_cli import preset_issns, request_for
 from acquire_research_papers.cli import Application, run_cli
 from acquire_research_papers.discovery.contracts import (
     CandidateMetadata,
+    CoverageSlice,
     DiscoveryBatch,
     DiscoveryCapabilities,
     DiscoveryRequest,
@@ -368,6 +369,27 @@ def test_a_rate_limited_search_is_retried_once_after_the_requested_delay() -> No
     assert batch.covered_slices == ("crossref-search",)
 
 
+def test_only_failed_queries_repeat_when_resuming_a_partial_provider():
+    from acquire_research_papers.http import NetworkTransient
+
+    calls = []
+
+    def search(query, rows, request):
+        calls.append(query)
+        if query == "two" and calls.count(query) == 1:
+            raise NetworkTransient("timeout")
+        return (paper(query),)
+
+    provider = FilteredQueryProvider("source", search)
+    request = request_for(["one", "two", "three", " one "])
+    first = provider.discover(request)
+    assert first.diagnostics and "source" not in first.covered_slices
+    second = provider.discover(request.with_completed_slices(frozenset(first.covered_slices)))
+    assert calls == ["one", "two", "three", "two"]
+    assert second.covered_slices == ("source",)
+    assert [record.key for record in second.candidates] == ["two"]
+
+
 def test_semantic_scholar_searches_preset_journals_by_name() -> None:
     filters = query_filters(issns=preset_issns(["T-RO", "RA-L"]))
     assert filters.venue_names == ("IEEE Transactions on Robotics",
@@ -413,6 +435,54 @@ def test_semantic_scholar_bulk_search_follows_its_continuation_token() -> None:
     assert "token=next" in client.urls[1]
 
 
+def test_url_identity_is_consistent_across_discovery_and_selection():
+    from acquire_research_papers.capabilities import resolve_identity
+    from acquire_research_papers.discovery.coordinator import candidate_identity
+    from acquire_research_papers.selection import _selection_identity
+
+    for key in ("Ab", "ab"):
+        url = f"https://OPENREVIEW.NET/forum/?id={key}#details"
+        record = replace(paper(key), doi=None, official_url=url)
+        expected = f"url:https://openreview.net/forum?id={key}"
+        assert candidate_identity(record) == _selection_identity(record) == expected
+        assert resolve_identity({"official_url": url})["identity"] == expected
+
+
+def test_search_worker_can_finish_between_poll_and_join(monkeypatch):
+    from acquire_research_papers.discovery.coordinator import _run_side_by_side
+
+    class Worker:
+        def __init__(self, *, target, args, **kwargs):
+            self.finish = lambda: target(*args)
+            self.running = True
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            if not self.running:
+                return False
+            self.finish()
+            self.running = False
+            return True
+
+        def join(self, timeout):
+            pass
+
+    monkeypatch.setattr(threading, "Thread", Worker)
+    assert _run_side_by_side([lambda: 42], 1, time.monotonic) == ([("ok", 42)], False)
+
+
+@pytest.mark.parametrize("timeout", ["nan", "inf", "0"])
+def test_invalid_timeout_rejected_before_search(timeout, tmp_path, capsys):
+    application = Application.for_test(app_root=tmp_path / "app",
+                                       repository_root=tmp_path / "repository")
+    run_cli(["discover", "candidates", "--query", "test", "--provider-timeout", timeout,
+             "--output", str(tmp_path / "out.json")], application=application)
+    assert json.loads(capsys.readouterr().out)["error_code"] == "invalid_input"
+    assert not (tmp_path / "out.json").exists()
+
+
 def test_rerunning_the_same_search_keeps_finished_sources(tmp_path: Path, capsys) -> None:
     calls: list[DiscoveryRequest] = []
 
@@ -421,7 +491,7 @@ def test_rerunning_the_same_search_keeps_finished_sources(tmp_path: Path, capsys
             calls.append(request)
             if len(calls) == 1:  # Semantic Scholar timed out the first time
                 return DiscoveryBatch((paper("a", "Mobile robot path planning survey"),),
-                                      diagnostics=(),
+                                      coverage=(CoverageSlice("acl", "ACL", 2025, "complete"),),
                                       covered_slices=("crossref-search",))
             return DiscoveryBatch((paper("b", "Path planning for mobile robots: a review"),),
                                   covered_slices=("semantic-scholar-search",))
@@ -441,11 +511,14 @@ def test_rerunning_the_same_search_keeps_finished_sources(tmp_path: Path, capsys
     run_cli([*command, "--fresh"], application=application)
     capsys.readouterr()
 
-    assert calls[1].completed_slices == frozenset({"crossref-search"})
+    assert calls[1].completed_slices == frozenset({"crossref-search", "acl:ACL:2025"})
+    assert calls[1].seed_coverage[0].venue == "ACL"
+    assert second["coverage"][0]["year"] == 2025
     assert [c.key for c in calls[1].seed_candidates] == ["a"]
     assert second["resumed"] is True
     assert sorted(record["key"] for record in second["records"]) == ["a", "b"]
-    assert second["completed_sources"] == ["crossref-search", "semantic-scholar-search"]
+    assert second["completed_sources"] == [
+        "acl:ACL:2025", "crossref-search", "semantic-scholar-search"]
     # --fresh searches every source again.
     assert calls[2].completed_slices == frozenset() and not calls[2].seed_candidates
     assert written()["resumed"] is False

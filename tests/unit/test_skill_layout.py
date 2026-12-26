@@ -47,7 +47,10 @@ def test_public_repository_metadata_is_complete() -> None:
     assert project["readme"] == "README.md"
     assert "Topic :: Scientific/Engineering" in project["classifiers"]
     assert project["urls"]["Repository"].endswith("/acquire-research-papers")
-    assert "pypdf>=6.21.4,<7" in project["dependencies"]
+    from packaging.requirements import Requirement
+    pdf = next(req for req in map(Requirement, project["dependencies"]) if req.name == "pypdf")
+    assert "6.21.3" not in pdf.specifier
+    assert "6.21.4" in pdf.specifier and "7.2.0" in pdf.specifier
     force_include = configuration["tool"]["hatch"]["build"]["targets"]["wheel"][
         "force-include"
     ]
@@ -147,13 +150,13 @@ def test_ieee_policy_covers_direct_pdf_frames_and_retryable_timeouts() -> None:
         assert required in policy
 
 
-def test_release_version_is_synchronized_at_0_17_0() -> None:
+def test_release_version_is_synchronized_at_0_17_1() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     package_init = (ROOT / "src/acquire_research_papers/__init__.py").read_text(
         encoding="utf-8"
     )
-    assert project["project"]["version"] == "0.17.0"
-    assert '__version__ = "0.17.0"' in package_init
+    assert project["project"]["version"] == "0.17.1"
+    assert '__version__ = "0.17.1"' in package_init
 
 
 def test_skill_documents_evidence_review_before_selection_and_acquisition() -> None:

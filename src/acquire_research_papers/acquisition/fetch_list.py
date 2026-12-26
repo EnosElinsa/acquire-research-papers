@@ -19,7 +19,7 @@ from acquire_research_papers.acquisition.outcomes import failure_outcome
 from acquire_research_papers.acquisition.router import canonical_landing_url, doi_publisher_host
 from acquire_research_papers.artifacts import atomic_write_bytes, sha256_file
 from acquire_research_papers.delivery import DeliveryResult
-from acquire_research_papers.models import normalize_doi
+from acquire_research_papers.models import normalize_doi, normalize_paper_url
 
 LEDGER_FILE = "fetch-ledger.jsonl"
 MAX_INPUTS = 1000
@@ -30,7 +30,11 @@ def _key(value: str) -> str:
     doi = normalize_doi(value)
     if doi and doi.startswith("10."):
         return f"doi:{doi}"
-    return "url:" + value.strip().rstrip("/").casefold()
+    # Paper IDs in the path or query can be case-sensitive (e.g. OpenReview).
+    try:
+        return "url:" + normalize_paper_url(value)
+    except ValueError:
+        return "invalid:" + value
 
 
 def read_input_list(path: Path) -> list[str]:
@@ -119,15 +123,16 @@ class FetchListWorkflow:
         rows: list[dict[str, Any]] = []
         interrupted = False
 
-        def write_ledger() -> None:
-            atomic_write_bytes(ledger_path, "".join(
-                json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows
-            ).encode("utf-8"))
+        # Serialize each row once while retaining atomic, whole-file checkpoints.
+        ledger = bytearray()
 
         total = len(inputs)
         for index, value in enumerate(inputs, start=1):
-            host = input_host(value)
-            paused = guard.paused(host)
+            try:
+                host = input_host(value)
+                paused = guard.paused(host)
+            except ValueError:
+                paused = {"error_code": "contract_error", "message": "invalid input URL"}
             if paused is not None:
                 outcome: Mapping[str, Any] = paused
             else:
@@ -148,13 +153,20 @@ class FetchListWorkflow:
                     interrupted = True
                     break
                 guard.record(host, outcome)
-            row = _row(index, value, outcome)
+            try:
+                row = _row(index, value, outcome)
+            except OSError:
+                # A concurrent move or unreadable file invalidates just this delivery.
+                row = _row(index, value, {"error_code": "contract_error",
+                                          "message": "cannot verify delivered files"})
             rows.append(row)
-            write_ledger()
+            ledger.extend((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode())
+            atomic_write_bytes(ledger_path, bytes(ledger))
             self._progress({"event": "paper_finished", "index": index, "total": total,
                             "state": row["state"], "error_code": row["error_code"]})
         not_attempted = inputs[len(rows):]
-        write_ledger()
+        if not rows and not ledger_path.exists():
+            atomic_write_bytes(ledger_path, b"")
         counts = {state: sum(row["state"] == state for row in rows)
                   for state in ("delivered", "manual_required", "retryable", "contract_error")}
         quoted_output = f'"{output}"' if " " in str(output) else str(output)

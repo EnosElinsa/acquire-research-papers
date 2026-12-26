@@ -11,7 +11,7 @@ from typing import Any
 
 from acquire_research_papers.artifacts import atomic_write_bytes, sha256_bytes
 from acquire_research_papers.discovery.contracts import CandidateMetadata, VenueScope
-from acquire_research_papers.models import normalize_doi
+from acquire_research_papers.models import normalize_doi, normalize_paper_url
 
 
 _WINDOWS_RESERVED = frozenset(
@@ -70,7 +70,7 @@ def _selection_identity(candidate: CandidateMetadata) -> str:
     if doi:
         return f"doi:{doi}"
     if candidate.official_url:
-        return f"url:{candidate.official_url.rstrip('/').casefold()}"
+        return f"url:{normalize_paper_url(candidate.official_url)}"
     return "meta:" + "|".join(
         (_normalized(candidate.title), str(candidate.year), _normalized(candidate.venue))
     )

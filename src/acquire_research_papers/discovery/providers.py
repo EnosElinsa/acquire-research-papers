@@ -633,8 +633,13 @@ class FilteredQueryProvider:
                         "was skipped"),))
         found: list[CandidateMetadata] = []
         diagnostics: list[DiscoveryDiagnostic] = []
-        successful_query = False
-        for query in request.queries:
+        # The candidate CLI fingerprints the ordered query list and search filters.
+        completed: list[str] = []
+        for index, query in enumerate(request.queries):
+            label = f"{self.provider_id}:query:{index}"
+            if label in request.completed_slices:
+                completed.append(label)
+                continue
             try:
                 results = self._search(query, request)
             except (RateLimited, NetworkTransient):
@@ -647,7 +652,7 @@ class FilteredQueryProvider:
                     provider_id=self.provider_id, phase="query", error_code="provider_error",
                     message="metadata query failed"))
                 continue
-            successful_query = True
+            completed.append(label)
             found.extend(
                 replace(candidate, title=html.unescape(candidate.title),
                         venue=html.unescape(candidate.venue))
@@ -657,8 +662,7 @@ class FilteredQueryProvider:
         return DiscoveryBatch(
             candidates=tuple(found),
             diagnostics=tuple(diagnostics),
-            # Finished only when every query answered, so a rerun repeats a partial source.
-            covered_slices=(self.provider_id,) if successful_query and not diagnostics else (),
+            covered_slices=tuple(completed) if diagnostics else (self.provider_id,),
         )
 
 

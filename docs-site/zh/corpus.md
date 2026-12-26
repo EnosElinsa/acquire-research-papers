@@ -35,3 +35,5 @@ arp discover candidates --query "mobile robot path planning survey" --year 2024 
 ```
 
 检索在 Crossref 和 Semantic Scholar 上无需 key，OpenAlex 需要 key，几个来源同时进行，并限定在给定年份和过滤条件内；`--preset T-RO` 或 `--issn` 可限定到指定期刊。标题和摘要中不含任何主题词的记录会被去掉，其余按匹配程度排序。用同一命令、同一输出重跑时，只重新查询上次没有完成的来源。Agent 评审标题和摘要后，把接受的 DOI 写入文本文件，再运行 `arp fetch --input-file`。完整步骤见[主题综述示例](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/examples/08-topic-surveys.md)。关键词检索不能保证穷尽，结果中应说明检索所用的查询和过滤条件。
+
+同一来源的多条查询部分成功时，续跑会保留成功的查询和已完成的会场、年份覆盖记录。若来源整体超时，未返回任何批次，则需重试该来源。如果旧版本可能合并了仅大小写不同的 URL 标识，请使用 `--fresh` 重新检索。

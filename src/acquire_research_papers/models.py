@@ -37,6 +37,13 @@ class ErrorCode(str, Enum):
 _DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
 
 
+def normalize_paper_url(value: str) -> str:
+    """Ignore host case and page anchors, preserving case-sensitive paper identifiers."""
+    url = urlsplit(value)
+    return url._replace(netloc=url.netloc.casefold(), path=url.path.rstrip("/"),
+                        fragment="").geturl()
+
+
 def normalize_doi(value: str | None) -> str | None:
     if value is None:
         return None

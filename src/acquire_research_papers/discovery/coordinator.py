@@ -19,7 +19,7 @@ from acquire_research_papers.discovery.contracts import (
     VenueScope,
 )
 from acquire_research_papers.http import HttpStatusError, NetworkTransient, RateLimited
-from acquire_research_papers.models import normalize_doi
+from acquire_research_papers.models import normalize_doi, normalize_paper_url
 
 
 class CandidateConflict(ValueError):
@@ -88,18 +88,18 @@ def _run_side_by_side(
     workers = [threading.Thread(target=target, args=(index, function), daemon=True,
                                 name="arp-discovery-search")
                for index, function in enumerate(functions)]
-    for worker in workers:
-        worker.start()
     deadline = None if timeout_seconds is None else monotonic() + timeout_seconds
     try:
-        while any(worker.is_alive() for worker in workers):
+        for worker in workers:
+            worker.start()
+        while (active := next((worker for worker in workers if worker.is_alive()), None)) is not None:
             wait = _JOIN_SECONDS
             if deadline is not None:
                 remaining = deadline - monotonic()
                 if remaining <= 0:
                     break
                 wait = min(wait, remaining)
-            next(worker for worker in workers if worker.is_alive()).join(wait)
+            active.join(wait)
     except KeyboardInterrupt:
         return list(results), True
     return [result if result is not None else ("timeout", None) for result in results], False
@@ -113,7 +113,7 @@ def candidate_identity(candidate: CandidateMetadata) -> str:
     if candidate.doi:
         return f"doi:{normalize_doi(candidate.doi)}"
     if candidate.official_url:
-        return f"url:{candidate.official_url.rstrip('/').casefold()}"
+        return f"url:{normalize_paper_url(candidate.official_url)}"
     return "meta:" + "|".join(
         (_normalized(candidate.title), str(candidate.year), _normalized(candidate.venue))
     )

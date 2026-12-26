@@ -38,6 +38,27 @@ def test_the_list_file_skips_comments_blank_lines_and_repeats(tmp_path: Path) ->
         read_input_list(tmp_path / "empty.txt")
 
 
+def test_list_preserves_case_sensitive_url_identifiers(tmp_path):
+    listing = tmp_path / "links.txt"
+    listing.write_text("https://openreview.net/forum?id=Ab\nhttps://OPENREVIEW.NET/forum?id=Ab\n"
+                       "https://openreview.net/forum?id=ab\n", encoding="utf-8")
+    assert read_input_list(listing) == ["https://openreview.net/forum?id=Ab",
+                                        "https://openreview.net/forum?id=ab"]
+
+
+def test_bad_url_and_missing_delivery_do_not_abort_later_papers(tmp_path):
+    def fetch(value, output):
+        if value.endswith("lost"):
+            return DeliveryResult(output / "lost.pdf", output / "lost.bib", output / "lost.json")
+        raise AccessRequired("manual")
+
+    result = FetchListWorkflow(fetch=fetch).run(
+        ["https://[bad", "10.1109/lost", "10.1109/ok"], tmp_path)
+    assert [item["state"] for item in result["items"]] == [
+        "contract_error", "contract_error", "manual_required"]
+    assert len((tmp_path / LEDGER_FILE).read_text().splitlines()) == 3
+
+
 def test_inputs_are_grouped_by_their_publisher_host_offline() -> None:
     assert input_host("10.1109/TRO.2024.1") == "ieeexplore.ieee.org"
     assert input_host("https://doi.org/10.1109/x") == "ieeexplore.ieee.org"
@@ -85,6 +106,16 @@ def test_an_institution_login_failure_pauses_the_host_for_the_rest_of_the_list(t
 
     assert calls == ["10.1109/a"]  # credentials are not resubmitted paper by paper
     assert [item["error_code"] for item in result["items"]] == ["access_required"] * 2
+
+
+def test_immediate_stop_preserves_previous_ledger(tmp_path):
+    def fetch(value, output):
+        raise KeyboardInterrupt
+
+    ledger = tmp_path / LEDGER_FILE
+    ledger.write_bytes(b'{"index": 1}\n')
+    result = FetchListWorkflow(fetch=fetch).run(["10.1109/a"], tmp_path)
+    assert result["interrupted"] and ledger.read_bytes() == b'{"index": 1}\n'
 
 
 def test_a_stop_keeps_finished_rows_and_reports_where_the_list_stopped(tmp_path):
