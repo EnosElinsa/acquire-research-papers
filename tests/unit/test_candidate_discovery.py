@@ -549,3 +549,92 @@ def test_field_robotics_presets_name_the_ieee_successor_and_the_wiley_journal() 
     assert find_preset("T-FR").issn == ("2771-3989", "2997-1101")
     jfr = find_preset("Journal of Field Robotics")
     assert (jfr.id, jfr.publisher, jfr.issn) == ("wiley-jfr", "Wiley", ("1556-4959", "1556-4967"))
+
+
+@pytest.mark.parametrize(("options", "kept"), [
+    (["--venue", "T-RO"], {"match", "full", "short"}),
+    (["--venue", "T-RO", "--year", "2024"], {"match", "full", "short"}),
+    (["--preset", "T-RO"], {"match", "full", "short"}),
+    (["--issn", "1552-3098"], {"match", "full"}),
+    (["--venue", "T-RO", "--issn", "2377-3766"], set()),
+    (["--venue", "T-RO", "--venue", "ICML"], {"match", "full", "short", "conference"}),
+    (["--issn", "9999-123X"], {"unknown"}),
+    (["--issn", "2771-3989"], {"original"}),
+])
+def test_candidate_scope_applies_to_merged_records_and_resumed_results(
+    tmp_path, capsys, options, kept,
+):
+    records = (
+        replace(paper("match", venue="IEEE Trans. Robot."),
+                source_records=({"issn": ["1552-3098"]},)),
+        paper("full"), paper("short", venue="T-RO"),
+        replace(paper("wrong"), source_records=({"issn": ["2377-3766"]},)),
+        paper("conference", venue="ICML"), paper("other", venue="Other"),
+        replace(paper("unknown", venue="Unlisted"), provenance={"issn": ["9999-123x"]}),
+        paper("original", venue="Field Robotics"),
+        paper("successor", venue="IEEE Transactions on Field Robotics"),
+    )
+    requests = []
+
+    class Coordinator:
+        def discover(self, request, **options):
+            requests.append(request)
+            return DiscoveryBatch(records if not request.completed_slices else (),
+                                  covered_slices=("search",))
+
+    app = Application.for_test(app_root=tmp_path / "app", repository_root=tmp_path / "repo")
+    app.candidate_coordinator = Coordinator()
+    output = tmp_path / "out.json"
+    command = ["discover", "candidates", "--query", "planning", "--output", str(output), *options]
+    try:
+        for _ in range(2):
+            assert run_cli(command, application=app) == 0
+            result = json.loads(capsys.readouterr().out)
+            assert {row["key"] for row in result["records"]} == kept
+            # Simulate a stale record that would otherwise return from a saved search.
+            result["records"].append(paper("stale", venue="Other").to_dict())
+            output.write_text(json.dumps(result), encoding="utf8")
+        assert requests[-1].completed_slices == frozenset({"search"})
+        if options == ["--venue", "T-RO"]:
+            assert requests[0].query_filters.issns == ("1552-3098", "1941-0468")
+        elif "ICML" in options:
+            assert not requests[0].query_filters.issns
+    finally:
+        app.registry.close()
+
+
+def test_old_scoped_candidate_search_reloads_once_even_with_run_cache(tmp_path, capsys):
+    from acquire_research_papers.cli import build_parser
+    from acquire_research_papers.run_context import RunContext, content_hash
+
+    requests = []
+
+    class Coordinator:
+        def discover(self, request, **options):
+            requests.append(request)
+            return DiscoveryBatch((paper("current"),), covered_slices=("search",))
+
+    app = Application.for_test(app_root=tmp_path / "app", repository_root=tmp_path / "repo")
+    app.candidate_coordinator = Coordinator()
+    output, root = tmp_path / "out.json", tmp_path / "run"
+    command = ["discover", "candidates", "--query", "planning", "--preset", "T-RO",
+               "--output", str(output), "--run", str(root)]
+    params = {k: str(v.resolve()) if isinstance(v, Path) else v
+              for k, v in vars(build_parser().parse_args(command)).items()
+              if k not in {"env_file", "result_file", "progress", "fresh"}}
+    old_search = {"queries": ["planning"], "venues": [], "years": [], "maximum": 100,
+                  "keep_unmatched": False, **query_filters(issns=preset_issns(["T-RO"])).to_dict()}
+    stale = {"search_fingerprint": content_hash(old_search), "completed_sources": ["stale"],
+             "records": [paper("old", venue="Other").to_dict()], "outputs": [str(output)]}
+    output.write_text(json.dumps(stale), encoding="utf8")
+    RunContext(root).execute("discover:candidates:" + content_hash(params)[:12],
+                             inputs=[], parameters=params, operation=lambda: stale)
+    try:
+        for _ in range(2):
+            assert run_cli(command, application=app) == 0
+            result = json.loads(capsys.readouterr().out)
+            assert [row["key"] for row in result["records"]] == ["current"]
+        assert len(requests) == 1
+        assert not requests[0].completed_slices and not requests[0].seed_candidates
+    finally:
+        app.registry.close()

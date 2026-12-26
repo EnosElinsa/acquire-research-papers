@@ -19,6 +19,7 @@ from acquire_research_papers.discovery.corpus import CorpusDiscoveryWorkflow
 from acquire_research_papers.discovery.providers import (
     CrossrefVenueDiscoveryProvider,
     DoiBatchEnrichmentProvider,
+    QueryApiProvider,
 )
 from acquire_research_papers.discovery.review import CorpusReviewWorkflow
 from acquire_research_papers.http import NetworkTransient
@@ -257,3 +258,47 @@ def test_recovered_enumeration_enriches_new_dois_in_the_same_run(tmp_path):
     assert workflow.run(spec, tmp_path).status == "review_required"
     assert workflow.run(spec, tmp_path).reviewable == 1
     assert calls == ["search", "search", ["10.1000/a"]]
+
+
+@pytest.mark.parametrize("exception", [ValueError, NetworkTransient])
+def test_query_checkpoint_retains_only_successful_requests(tmp_path, exception):
+    spec = {"name": "papers", "target": {"minimum": 1, "maximum": 3},
+            "scope": {"topics": {"include": ["first", "second"]}}}
+    calls = []
+
+    def search(query, maximum):
+        calls.append(query)
+        if query == "second" and calls.count(query) < 3:
+            raise exception("private.invalid")
+        return [candidate(query, "Journal")]
+
+    workflow = CorpusDiscoveryWorkflow(discoverer=DiscoveryCoordinator(
+        [QueryApiProvider("api", search)]).discover)
+    for _ in range(2):
+        result = workflow.run(spec, tmp_path)
+        assert result.status == "coverage_incomplete"
+        manifest = json.loads(result.manifest_path.read_bytes())
+        assert manifest["provider_coverage"] == ["api:query:0"]
+        assert result.reviewable == 1 and manifest["discovery_errors"] == 1
+    result = workflow.run(spec, tmp_path)
+    assert result.status == "review_required" and result.reviewable == 2
+    assert json.loads(result.manifest_path.read_bytes())["provider_coverage"] == ["api"]
+    assert not result.diagnostics_path.read_bytes()
+    workflow.run(spec, tmp_path)
+    assert calls == ["first", "second", "second", "second"]
+
+
+def test_topic_only_without_a_search_source_can_recover_after_configuration(tmp_path):
+    spec = {"name": "papers", "target": {"minimum": 1, "maximum": 3}}
+    empty = CorpusDiscoveryWorkflow(discoverer=DiscoveryCoordinator([]).discover)
+    for _ in range(2):
+        result = empty.run(spec, tmp_path)
+        assert result.status == "coverage_incomplete"
+        assert json.loads(result.diagnostics_path.read_bytes())["error_code"] == "no_query_source"
+    calls = []
+    provider = QueryApiProvider("api", lambda q, n: calls.append(q) or ())
+    configured = CorpusDiscoveryWorkflow(discoverer=DiscoveryCoordinator([provider]).discover)
+    for _ in range(2):
+        result = configured.run(spec, tmp_path)
+        assert result.status == "review_required" and not result.diagnostics_path.read_bytes()
+    assert calls == ["papers"]

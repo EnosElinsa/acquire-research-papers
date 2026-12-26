@@ -18,6 +18,15 @@ from acquire_research_papers.cli import Application, _research_context, run_cli
     (["acquire", "corpus", "--selection", "selected", "--output", "out"], "out/selection-binding.json"),
     (["job", "status", "--job", "job"], "job/job.json"),
     (["--version", "--env-file", "local.env"], "local.env"),
+    (["metadata", "enrich", "--input", "in.json", "--output", "other"], "in.json"),
+    (["metadata", "resolve", "--input", "in.json", "--output", "other"], "in.json"),
+    (["export", "--input", "in.json", "--format", "csv", "--output", "out"], "in.json"),
+    (["collection", "merge", "--left", "a", "--right", "b", "--output", "out"], "b"),
+    (["run", "status", "--run", "run"], "run/run-context.json"),
+    (["selection", "freeze", "--records", "a", "--decisions", "b", "--run", "run"],
+     "run/selection-manifest.json"),
+    (["acquire", "selection", "--selection", "selected", "--output", "out"],
+     "out/selection-binding.json"),
 ])
 def test_command_never_replaces_inputs_or_managed_files(argv, path, tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)

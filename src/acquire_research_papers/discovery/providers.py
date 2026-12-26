@@ -540,10 +540,15 @@ class QueryApiProvider:
             return DiscoveryBatch()
         found: list[CandidateMetadata] = []
         diagnostics: list[DiscoveryDiagnostic] = []
-        successful_query = False
-        for query in request.queries:
+        # The corpus fingerprint binds the ordered queries, including synonyms.
+        completed: list[str] = []
+        for index, query in enumerate(request.queries):
+            label = f"{self.provider_id}:query:{index}"
+            if label in request.completed_slices:
+                completed.append(label)
+                continue
             try:
-                found.extend(self.searcher(query, request.maximum))
+                results = tuple(self.searcher(query, request.maximum))
             except (RateLimited, NetworkTransient):
                 diagnostics.append(
                     DiscoveryDiagnostic(
@@ -565,11 +570,12 @@ class QueryApiProvider:
                     )
                 )
                 continue
-            successful_query = True
+            completed.append(label)
+            found.extend(results)
         return DiscoveryBatch(
             candidates=tuple(found),
             diagnostics=tuple(diagnostics),
-            covered_slices=(self.provider_id,) if successful_query else (),
+            covered_slices=tuple(completed) if diagnostics else (self.provider_id,),
         )
 
 

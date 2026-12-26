@@ -467,6 +467,7 @@ def test_progress_is_jsonl_on_stderr_and_final_result_stays_on_stdout(
         hard_gate_failed=0,
         coverage_incomplete=0,
         coverage_warnings=(),
+        needs_query_source=False,
     )
 
     class Workflow:
@@ -509,3 +510,25 @@ def test_progress_is_jsonl_on_stderr_and_final_result_stays_on_stdout(
     ]
     assert "token" not in captured.err.casefold()
     assert "?" not in captured.err
+
+
+def test_unconfigured_topic_search_suggests_setting_up_one_source(tmp_path, capsys):
+    spec = tmp_path / "job.yaml"
+    spec.write_text("mode: corpus\nname: robotics\ntarget: {minimum: 1, maximum: 2}\n")
+    app = Application.for_test(
+        app_root=tmp_path / "app", repository_root=tmp_path / "repo",
+        corpus_discovery=CorpusDiscoveryWorkflow(discoverer=DiscoveryCoordinator([]).discover),
+    )
+    app.missing_discovery_keys = ("semantic_scholar", "openalex")
+    try:
+        assert run_cli(["discover", "corpus", "--spec", str(spec),
+                        "--output", str(tmp_path / "out")], application=app) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["status"] == "coverage_incomplete"
+        actions = result["next_actions"]
+        assert {a["command"] for a in actions[:-1]} == {
+            "arp config setup semantic_scholar", "arp config setup openalex",
+        }
+        assert actions[-1]["action"] == "rerun"
+    finally:
+        app.registry.close()

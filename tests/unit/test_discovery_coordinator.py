@@ -423,7 +423,7 @@ def test_query_api_provider_preserves_successful_queries_after_rate_limit() -> N
     batch = QueryApiProvider("api", searcher).discover(provider_request)
 
     assert batch.candidates == (found,)
-    assert batch.covered_slices == ("api",)
+    assert batch.covered_slices == ("api:query:0",)
     assert len(batch.diagnostics) == 1
     assert batch.diagnostics[0].error_code == "network_transient"
     assert batch.diagnostics[0].retryable

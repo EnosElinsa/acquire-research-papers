@@ -75,8 +75,8 @@ def register(subparsers, *, discover_modes, review_modes, evidence_modes, acquir
     discover.add_argument("--query", required=True, action="append",
                           help="keyword search terms (repeatable; each runs as its own search)")
     discover.add_argument("--venue", action="append", default=[],
-                          help="list every paper of this venue and year, as a corpus does "
-                               "(repeatable; a preset short name such as T-RO is enough)")
+                          help="limit results to this venue (repeatable, e.g. T-RO). With "
+                               "--year also enumerate each requested venue and year")
     discover.add_argument("--year", type=int, action="append", default=[])
     discover.add_argument("--maximum", type=int, default=100,
                           help="results per search and source (Semantic Scholar: at most 100)")
@@ -320,6 +320,10 @@ def dispatch(args, *, application=None) -> dict:
     parameters = {name: str(value.resolve()) if isinstance(value, Path) else value
                   for name, value in vars(args).items()
                   if name not in {"env_file", "result_file", "progress", "fresh"}}
+    if args.command == "discover" and (args.venue or args.issn or args.preset):
+        # Older outputs and --run steps can contain unfiltered records, or a
+        # completed search that did not send the requested journal restriction.
+        parameters["venue_filter_version"] = 2
 
     owned: Application | None = None
 
@@ -380,16 +384,29 @@ def dispatch(args, *, application=None) -> dict:
                        "next_actions": [{"action": "review", "identity": key,
                                          "policy": args.policy} for key in outstanding]}
         elif args.command == "discover":
+            from acquire_research_papers.research.workflow import ResearchDiscoverer, scope_request
+
             if not math.isfinite(args.provider_timeout) or args.provider_timeout <= 0:
                 raise ValueError("--provider-timeout must be positive and finite")
+            if any(not venue.strip() for venue in args.venue):
+                raise ValueError("--venue must not be empty")
+            journals = [*args.issn, *args.preset]
+            issns = [*args.issn, *preset_issns(args.preset)]
+            if not issns and args.venue:
+                # Push a journal restriction upstream only if it covers every
+                # requested venue. Mixed searches can also include conferences.
+                issns = list(scope_request({"venues": args.venue}).query_filters.issns)
             filters = query_filters(publication_types=args.type, doi_prefixes=args.doi_prefix,
-                                    issns=[*args.issn, *preset_issns(args.preset)],
+                                    issns=issns,
                                     title_terms=args.title_term)
             request = request_for(args.query, venues=args.venue, years=args.year,
                                   maximum=args.maximum, filters=filters)
             searched = {"queries": list(request.queries), "years": list(request.years),
                         "venues": list(args.venue), "maximum": args.maximum,
                         "keep_unmatched": args.keep_unmatched, **filters.to_dict()}
+            if "venue_filter_version" in parameters:
+                searched["venue_filter_version"] = parameters["venue_filter_version"]
+                searched["journals"] = journals
             fingerprint = content_hash(searched)
             previous = None if args.fresh else _previous_candidates(output, fingerprint)
             if previous is not None:
@@ -406,7 +423,11 @@ def dispatch(args, *, application=None) -> dict:
             found = {candidate_identity(r): r for r in request.seed_candidates}
             found.update((candidate_identity(r), r) for r in batch.candidates)
             # Venue listings and merged records get the same checks as the keyword search.
-            filtered = [r for r in found.values() if matches_query_filters(r, request)]
+            # Each option group is a union. When both are given, a paper must
+            # satisfy both. Recheck merged metadata, including cached records.
+            scopes = [{"venues": group} for group in (args.venue, journals) if group]
+            filtered = [r for r in found.values() if matches_query_filters(r, request)
+                        and all(ResearchDiscoverer.in_scope(r, scope) for scope in scopes)]
             records, unmatched = rank(filtered, request.queries,
                                       keep_unmatched=args.keep_unmatched,
                                       prefer_named_reviews="review" in filters.publication_types)

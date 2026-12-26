@@ -4,6 +4,7 @@ All notable changes to this project are recorded here, newest first. Versions fo
 
 ## Unreleased
 
+- Apply venue and ISSN limits to merged candidate results and refresh old scoped searches once. Resume incomplete corpus keyword searches per query and report when a topic-only corpus needs a search provider.
 - Compare per-query contributions across research snapshots. Separate successful empty searches from partial results, failures, reused requests and missing measurements in older runs.
 - Check corpus checkpoints before reuse, protect reviews from rediscovery and share a writer lock across discovery and review. Retry incomplete venue pages and ignore DOI enrichment results from outside the requested batch.
 - Keep papers without DOIs separate by official URL even when their bibliographic metadata matches. Existing registries gain URL keys automatically. Previously overwritten files need to be fetched again.

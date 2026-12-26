@@ -10,7 +10,8 @@ from acquire_research_papers.discovery.contracts import DiscoveryDiagnostic
 
 
 def result(*, pending: int = 0, warnings: tuple = ()) -> SimpleNamespace:
-    return SimpleNamespace(pending_metadata=pending, coverage_warnings=warnings)
+    return SimpleNamespace(pending_metadata=pending, coverage_warnings=warnings,
+                           needs_query_source=False)
 
 
 def test_missing_abstracts_without_keys_name_the_config_command_for_each_missing_key():

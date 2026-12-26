@@ -117,7 +117,7 @@ from acquire_research_papers.research.workflow import (
     ScopedSearcher,
 )
 from acquire_research_papers.resolver import AmbiguousInput, Resolver, UnsupportedPublisher
-from acquire_research_papers.run_context import RunContext
+from acquire_research_papers.run_context import LOCK_FILE, RunContext
 from acquire_research_papers.selection import SelectionRecord, SelectionStore
 from acquire_research_papers.specs import (
     SpecValidationError,
@@ -156,10 +156,22 @@ def _check_result_file(args: argparse.Namespace, target: Path) -> None:
             raise ValueError(f"--result-file must not replace {label}")
 
     for name in ("env_file", "input_file", "pdf", "bibtex", "selection", "spec", "brief",
-                 "decisions", "records", "metadata", "chapters", "plan", "plan_option", "output"):
+                 "decisions", "records", "metadata", "chapters", "plan", "plan_option", "output",
+                 "left", "right", "expected", "parse_result", "input", "contract"):
         value = getattr(args, name, None)
         if isinstance(value, Path):
             protect(value, "--" + name.removesuffix("_option").replace("_", "-"))
+    if args.command == "metadata" and (
+        args.metadata_mode == "enrich" or not args.input.startswith(("http://", "https://", "10."))
+    ):
+        protect(Path(args.input), "--input")
+    run = getattr(args, "run", None)
+    if isinstance(run, Path):
+        protect(RunContext(run).path, "run-context.json")
+        protect(run / LOCK_FILE, "the run lock")
+        if args.command == "selection":
+            for name in ("selection-manifest.json", "selected-papers.jsonl"):
+                protect(run / name, "the frozen selection")
     paths = AppPaths.default()
     protect(paths.config_paths.settings, "config.toml")
     protect(paths.config_paths.env_file, "the API environment file")
@@ -186,7 +198,7 @@ def _check_result_file(args: argparse.Namespace, target: Path) -> None:
     elif args.command == "review" and mode in {"corpus", "template"}:
         roots = [args.run]
     elif args.command in {"fetch", "manual-fetch"} or (
-            args.command == "acquire" and mode == "corpus"):
+            args.command == "acquire" and mode in {"corpus", "selection"}):
         for file in (LEDGER_FILE, "selection-binding.json", "delivery-manifest.json",
                      "acquisition-manifest.jsonl", "manual-download.csv", "manual-download.html",
                      "retryable-downloads.csv", "paper-manifest.csv"):
@@ -418,7 +430,16 @@ def _corpus_discovery_next_actions(
     result: CorpusDiscoveryResult, missing_keys: Sequence[str],
 ) -> list[dict[str, object]]:
     actions: list[dict[str, object]] = []
-    if result.pending_metadata and missing_keys:
+    if result.needs_query_source:
+        actions.extend(
+            {"action": "config setup", "provider": provider,
+             "command": f"arp config setup {provider}",
+             "reason": "Configure one search provider for a corpus without named venues."}
+            for provider in missing_keys
+        )
+        actions.append({"action": "rerun", "reason": "After configuring a search provider, "
+                        "rerun the same command with the same output directory."})
+    elif result.pending_metadata and missing_keys:
         actions.extend(
             {"action": "config setup", "provider": provider,
              "command": f"arp config setup {provider}", "reason": _MISSING_KEY_REASONS[provider]}

@@ -934,6 +934,7 @@ class CorpusDiscoveryResult:
     coverage_incomplete: int
     # Complete slices whose source may still be missing records, e.g. possible_upstream_lag.
     coverage_warnings: tuple[DiscoveryDiagnostic, ...] = ()
+    needs_query_source: bool = False
 
 
 # Diagnostics that warn about a complete slice rather than fail it.
@@ -1203,13 +1204,16 @@ class CorpusDiscoveryWorkflow:
                 raise ValueError("invalid discovery checkpoint status")
         del records
         prior_legacy = tuple(str(value) for value in prior_manifest.get("provider_coverage", ()))
-        retryable_providers = {
+        # A previous release marked the entire provider complete after one
+        # successful query, even if another request failed. Retry those groups.
+        failed_queries = {item.provider_id for item in prior_diagnostics if item.phase == "query"}
+        retryable_providers = failed_queries | {
             item.provider_id for item in prior_diagnostics if item.retryable
         }
         resumable_legacy = tuple(
             label
             for label in prior_legacy
-            if label.split(":", 1)[0] not in retryable_providers
+            if label.split(":", 1)[0] not in retryable_providers or ":query:" in label
         )
         # A slice warned about (e.g. possible_upstream_lag) is read again on every rerun, so
         # works the source adds later arrive and the warning goes once the slice recovers.
@@ -1233,6 +1237,9 @@ class CorpusDiscoveryWorkflow:
             prior_manifest.get("status") == "review_required"
             and not retryable_providers
             and not recheck_labels
+            # A legacy topic-only run without a source produced an empty snapshot.
+            and (request.venues or prior_candidates or
+                 any(not label.endswith(ENRICHMENT_LABEL_SUFFIX) for label in prior_legacy))
         ):
             return CorpusDiscoveryResult(
                 status=prior_manifest["status"], candidates_path=candidates_path,
@@ -1274,11 +1281,17 @@ class CorpusDiscoveryWorkflow:
         rerun_keys = {
             self._coverage_key(item) for item in batch.coverage
         } - unfinished_rechecks
+        checked_queries = set(batch.covered_slices) | {
+            item.provider_id for item in batch.diagnostics if item.phase == "query"
+        }
         diagnostics = tuple(
             item
             for item in prior_diagnostics
             if (item.provider_id, item.venue, item.year) not in rerun_keys
-            and item.provider_id not in retryable_providers
+            and (item.provider_id not in retryable_providers or (
+                item.phase == "query" and item.provider_id not in checked_queries
+                and item.error_code != "no_query_source"
+            ))
             and item.phase not in ENRICHMENT_PHASES
         ) + tuple(
             item
@@ -1352,7 +1365,9 @@ class CorpusDiscoveryWorkflow:
 
         legacy_coverage = tuple(
             dict.fromkeys((
-                *(label for label in resumable_legacy if not label.endswith(ENRICHMENT_LABEL_SUFFIX)),
+                *(label for label in resumable_legacy
+                  if not label.endswith(ENRICHMENT_LABEL_SUFFIX)
+                  and not (":query:" in label and label.partition(":query:")[0] in batch.covered_slices)),
                 *batch.covered_slices,
             ))
         )
@@ -1497,4 +1512,5 @@ class CorpusDiscoveryWorkflow:
             hard_gate_failed=hard_gate_failed,
             coverage_incomplete=coverage_incomplete,
             coverage_warnings=coverage_warnings,
+            needs_query_source=any(item.error_code == "no_query_source" for item in diagnostics),
         )

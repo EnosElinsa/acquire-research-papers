@@ -286,6 +286,15 @@ class DiscoveryCoordinator:
         configured = tuple(
             (provider, provider.capabilities()) for provider in self.providers
         )
+        if not request.venues and not any(
+            cap.source_class not in _VENUE_SCOPED and not cap.requires_credentials
+            for _, cap in configured
+        ):
+            diagnostics.append(DiscoveryDiagnostic(
+                "discovery", "query", "no_query_source",
+                "Topic-only discovery needs a search source. Configure OpenAlex or "
+                "Semantic Scholar and rerun in the same directory.", retryable=True,
+            ))
         priority = {"official_index": 0, "venue_enumerator": 1}
         ordered = tuple(
             sorted(
