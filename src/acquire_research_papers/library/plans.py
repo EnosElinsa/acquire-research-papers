@@ -240,7 +240,9 @@ def _same_file(first: Path, second: Path) -> bool:
 
 def _copy_exclusive(source: Path, target: Path) -> None:
     with source.open("rb") as incoming:
-        outgoing = target.open("xb")
+        # Keep backup, restore and no-hardlink copies as private as the staged
+        # file. Set the mode on creation so a permissive umask cannot expose it.
+        outgoing = open(target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
         created = os.fstat(outgoing.fileno())
         try:
             with outgoing:

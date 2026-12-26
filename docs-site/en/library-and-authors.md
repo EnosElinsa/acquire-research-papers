@@ -19,7 +19,7 @@ Update stages official pairs; import/organize produce hash-bound plans; explicit
 
 Audits distinguish journal issues from article numbers and compare page ranges across dash styles. If a local file changes during an update, review the flagged pair and regenerate the plan before applying it.
 
-Keep the plan and `.arp-backups` together with the library. Apply checks all sources and destinations before changing files. Rollback checks the entire plan first and refuses to overwrite later edits or restore damaged backups. Resolve the reported conflict before retrying.
+Keep the plan and `.arp-backups` together with the library. Apply checks all sources and destinations before changing files. Rollback checks the entire plan first and refuses to overwrite later edits or restore damaged backups. Resolve the reported conflict before retrying. On POSIX, new backup and restored copies use owner-only permissions. Review permissions before sharing the result.
 
 ## Author bibliographies
 

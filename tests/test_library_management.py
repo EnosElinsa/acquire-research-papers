@@ -736,3 +736,58 @@ def test_interrupted_exclusive_backup_can_be_retried(tmp_path, monkeypatch):
     assert not target.exists()
     plans._copy_exclusive(source, target)
     assert target.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_exclusive_plan_copies_keep_private_files_private(tmp_path, monkeypatch, fallback):
+    import errno
+    import os
+    import stat
+
+    from acquire_research_papers.library import plans
+
+    if os.name != "posix":
+        pytest.skip("POSIX permission bits")
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.write_bytes(b"personal copy")
+    source.chmod(0o600)
+
+    def no_links(*_args):
+        raise OSError(errno.ENOTSUP, "no hard links")
+
+    original_mask = os.umask(0o022)
+    try:
+        if fallback:
+            monkeypatch.setattr(plans.os, "link", no_links)
+            plans._atomic_copy(source, target, plans.digest(source))
+        else:
+            plans._copy_exclusive(source, target)
+    finally:
+        os.umask(original_mask)
+    assert target.read_bytes() == source.read_bytes()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_organize_and_rollback_keep_private_pairs_private(tmp_path):
+    import os
+    import stat
+    from acquire_research_papers.library import apply_plan, organize_library
+
+    if os.name != "posix":
+        pytest.skip("POSIX permission bits")
+    root = tmp_path / "incoming"
+    pair(root)
+    originals = list(root.iterdir())
+    for file in originals:
+        file.chmod(0o600)
+    plan_path = tmp_path / "plan.json"
+    plan = organize_library(root, output=plan_path)
+    result = apply_plan(plan_path)
+    assert result["status"] == "applied"
+    backups = list(Path(result["backup"]).glob("*.source"))
+    assert len(backups) == len(originals)
+    for file in backups + [Path(item["target"]) for item in plan["actions"]]:
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert apply_plan(plan_path, rollback=True)["status"] == "rolled_back"
+    for file in originals:
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600

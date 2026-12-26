@@ -6,6 +6,7 @@ All notable changes to this project are recorded here, newest first. Versions fo
 
 - Compare consecutive research snapshots offline with `arp compare research --run run-1 --run run-2`. Repeat `--run` for each extension. The report separates papers entering and leaving the ranking, changes to retained papers, search routes, sources and saturation signals. New extensions bind the parent's discovery files, and earlier extensions explicitly report limited lineage.
 - Research commands on macOS use one writer lock for case and Unicode normalization variants of a run path.
+- On POSIX, library backups, restored copies and copies made without hard links now start with owner-only permissions, matching staged files.
 
 ## 0.18.0 — 2026-12-26
 
