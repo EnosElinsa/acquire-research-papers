@@ -178,13 +178,16 @@ class Smoke:
 def fetch_with_retry(fetch: Callable[[str], tuple[int, dict[str, Any], str]], output: Path,
                      expected: tuple[str, ...], *, pause: float = RETRY_PAUSE_SECONDS,
                      sleeper: Callable[[float], None] = time.sleep) -> tuple[str, bool]:
-    """One fetch outcome; a transient one is retried once, into a fresh output directory."""
+    """One fetch outcome; retry once in a fresh directory if the requested wait fits."""
     for attempt in range(2):
         code, payload, _ = fetch(str(output / f"attempt-{attempt + 1}"))
         observed = ("delivered" if payload.get("status") == "delivered"
                     else payload.get("error_code") or f"exit {code}")
         if attempt or observed in expected or observed not in TRANSIENT:
             return observed, bool(attempt)
+        delay = payload.get("retry_after_seconds")
+        if isinstance(delay, (int, float)) and delay > pause:
+            return observed, False
         sleeper(pause)
     raise AssertionError("unreachable")
 

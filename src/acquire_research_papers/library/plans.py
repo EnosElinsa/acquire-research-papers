@@ -295,28 +295,48 @@ def _atomic_copy(source: Path, target: Path, expected: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _rollback_needed(action: dict, backup_root: Path, index: int) -> bool:
+def _rollback_changes(action: dict, backup_root: Path, index: int) -> list[str]:
+    """Validate backups and identify only the changes still needed after interruption."""
     source, target = Path(action["source"]), Path(action["target"])
     target_hash = digest(target) if target.exists() else None
     if action["operation"] == "replace":
         if target_hash is not None and target_hash == action.get("target_sha256"):
             # No replacement took place or rollback finished before the journal write.
-            return False
+            return []
         old_target = backup_root / f"{index}.target"
         if not old_target.is_file() or digest(old_target) != action.get("target_sha256"):
             raise ValueError("original destination backup hash mismatch; refusing rollback")
+        if not target.parent.is_dir():
+            raise ValueError("original destination directory is missing")
     source_backup = backup_root / f"{index}.source"
     if not source_backup.is_file() or digest(source_backup) != action["sha256"]:
         raise ValueError("source backup hash mismatch; refusing rollback")
     if target_hash is not None and target_hash != action["sha256"]:
         raise ValueError("destination changed after apply; refusing rollback")
-    if (action["operation"] == "move" and source.exists()
-            and not _same_file(source, target) and digest(source) != action["sha256"]):
-        raise ValueError("source changed after apply; refusing rollback")
-    return True
+    changes = []
+    same = _same_file(source, target)
+    if same and action["operation"] != "move":
+        raise ValueError("destination aliases an existing source; refusing rollback")
+    if action["operation"] == "move":
+        if same and _target_spelling_exists(target):
+            # Only a case-only rename requires unlinking before restoring the source.
+            if not _target_spelling_exists(source):
+                return ["remove_target", "restore_source"]
+            return ["remove_target"]
+        if not source.exists():
+            if any(parent.is_file() for parent in source.parents):
+                raise ValueError("a file blocks the original source directory")
+            changes.append("restore_source")
+        elif not same and digest(source) != action["sha256"]:
+            raise ValueError("source changed after apply; refusing rollback")
+    if target_hash is not None and not same:
+        changes.append("remove_target")
+    if action["operation"] == "replace":
+        changes.append("restore_target")
+    return changes
 
 
-def _restore(plan: dict, journal: dict, backup_root: Path, *, preflight: bool = False) -> dict:
+def _restore(plan: dict, journal: dict, backup_root: Path) -> dict:
     results = []
     for index in reversed(range(len(plan["actions"]))):
         action = plan["actions"][index]
@@ -325,19 +345,13 @@ def _restore(plan: dict, journal: dict, backup_root: Path, *, preflight: bool = 
             continue
         source, target = Path(action["source"]), Path(action["target"])
         try:
-            needed = _rollback_needed(action, backup_root, index)
-            if preflight:
-                continue
-            if needed:
-                if action["operation"] == "move":
-                    if _same_file(source, target) and _target_spelling_exists(target):
-                        target.unlink()  # case-only rename on a case-insensitive filesystem
-                    if not source.exists():
-                        source.parent.mkdir(parents=True, exist_ok=True)
-                        _copy_exclusive(backup_root / f"{index}.source", source)
-                if target.exists() and not _same_file(source, target):
+            for change in _rollback_changes(action, backup_root, index):
+                if change == "restore_source":
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    _copy_exclusive(backup_root / f"{index}.source", source)
+                elif change == "remove_target":
                     target.unlink()
-                if action["operation"] == "replace":
+                elif change == "restore_target":
                     _copy_exclusive(backup_root / f"{index}.target", target)
             state["status"] = "rolled_back"
             results.append({"index": index, "status": "rolled_back"})
@@ -348,22 +362,30 @@ def _restore(plan: dict, journal: dict, backup_root: Path, *, preflight: bool = 
 
 
 @contextmanager
-def _apply_lock(path: Path):
-    """OS-owned locks release on process exit; no stale PID file can block recovery."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as stream:
-        stream.seek(0, os.SEEK_END)
-        if stream.tell() == 0:
-            stream.write(b"0")
-            stream.flush()
-        stream.seek(0)
+def _apply_lock(path: Path, *, preview: bool = False):
+    """Read an existing lock for previews without creating a file or its parent."""
+    if preview and not path.exists():
+        yield
+        if path.exists():
+            raise ValueError("library changed during preview; retry after the writer finishes")
+        return
+    if not preview:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("rb" if preview else "a+b") as stream:
+        if not preview:
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() == 0:
+                stream.write(b"0")
+                stream.flush()
+            stream.seek(0)
         try:
             if sys.platform == "win32":
                 import msvcrt
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBRLCK if preview else msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mode = fcntl.LOCK_SH if preview else fcntl.LOCK_EX
+                fcntl.flock(stream.fileno(), mode | fcntl.LOCK_NB)
         except OSError:
             raise ValueError("another apply/rollback is using this library") from None
         try:
@@ -387,16 +409,90 @@ def read_plan(path: Path | str) -> dict:
     return plan
 
 
-def apply_plan(path: Path | str, *, rollback: bool = False) -> dict:
+def _apply_changes(action: dict, status: str | None, backup_root: Path,
+                   index: int) -> tuple[str, list[str]]:
+    """Check one operation, including the two places where an interrupted write can resume."""
+    source, target = Path(action["source"]), Path(action["target"])
+    operation = action["operation"]
+    if status == "applied":
+        if not target.is_file():
+            raise ValueError("applied destination is missing")
+        if digest(target) != action["sha256"]:
+            raise ValueError("applied destination hash changed")
+        return "unchanged", []
+    source_backup = backup_root / f"{index}.source"
+    if source_backup.exists() and digest(source_backup) != action["sha256"]:
+        raise ValueError("source backup hash mismatch")
+    original = backup_root / f"{index}.target"
+    if operation == "replace" and original.exists() and digest(original) != action.get("target_sha256"):
+        raise ValueError("original destination backup hash mismatch")
+    prepared = status == "prepared"
+    if prepared and target.is_file() and _target_spelling_exists(target):
+        target_hash = digest(target)
+        if target_hash == action["sha256"]:
+            if not source_backup.is_file():
+                raise ValueError("source backup missing during resume")
+            if operation == "replace" and not original.is_file():
+                raise ValueError("original destination backup missing during resume")
+            if operation == "move" and source.exists() and not _same_file(source, target):
+                if digest(source) != action["sha256"]:
+                    raise ValueError("source hash changed during resume")
+                return "resume", ["remove_source"]
+            return "resume", []
+        if operation != "replace" or target_hash != action.get("target_sha256"):
+            raise ValueError("applied destination hash changed")
+    recoverable = prepared and not source.exists() and source_backup.is_file()
+    if not recoverable and (not source.is_file() or digest(source) != action["sha256"]):
+        raise ValueError("source hash changed or source is missing")
+    if target.is_dir():
+        raise ValueError("destination is a directory")
+    if target.exists():
+        if _same_file(source, target):
+            if operation != "move" or _target_spelling_exists(target):
+                raise ValueError("destination aliases an existing source")
+        elif operation != "replace" or digest(target) != action.get("target_sha256"):
+            raise ValueError("destination already exists; refusing to clobber")
+    elif operation == "replace" and not (prepared and original.is_file()):
+        raise ValueError("original replacement destination is missing")
+    elif any(parent.is_file() for parent in target.parents):
+        raise ValueError("a file blocks the destination directory")
+    return "resume" if prepared else "apply", [operation]
+
+
+def _preflight(plan: dict, journal: dict, backup_root: Path, rollback: bool) -> list[dict]:
+    items = []
+    for index in range(len(plan["actions"])):
+        action = plan["actions"][index]
+        status = journal["items"].get(str(index), {}).get("status")
+        item = {"index": index, **{key: action[key] for key in ("operation", "source", "target")}}
+        try:
+            if not rollback:
+                decision, changes = _apply_changes(action, status, backup_root, index)
+            elif status in {None, "rolled_back"}:
+                decision, changes = "unchanged", []
+            else:
+                decision, changes = "rollback", _rollback_changes(action, backup_root, index)
+            item.update(action=decision, changes=changes)
+        except (ValueError, OSError) as exc:
+            item.update(action="conflict", changes=[], diagnostic=clean(str(exc)))
+        items.append(item)
+    return items[::-1] if rollback else items
+
+
+def apply_plan(path: Path | str, *, rollback: bool = False, preview: bool = False) -> dict:
     plan = read_plan(path)
     root = Path(plan["target_root"])
+    if not root.is_absolute() or not Path(plan["source_root"]).is_absolute():
+        raise ValueError("plan roots must be absolute")
     lock = root / ".arp-backups" / ".apply.lock"
     _contained(lock, root)
-    with _apply_lock(lock):
-        return _apply_plan(Path(path).resolve(), plan, rollback=rollback)
+    if lock.is_dir() or any(parent.is_file() for parent in lock.parents):
+        raise ValueError("invalid library lock path")
+    with _apply_lock(lock, preview=preview):
+        return _apply_plan(Path(path).resolve(), plan, rollback=rollback, preview=preview)
 
 
-def _apply_plan(plan_path: Path, plan: dict, *, rollback: bool = False) -> dict:
+def _apply_plan(plan_path: Path, plan: dict, *, rollback: bool, preview: bool) -> dict:
     root = Path(plan["target_root"])
     source_root = Path(plan["source_root"])
     staging = plan_path.parent / ".arp-staging"
@@ -423,70 +519,43 @@ def _apply_plan(plan_path: Path, plan: dict, *, rollback: bool = False) -> dict:
                     raise ValueError("chapter source citation hash changed")
     backup_root = root / ".arp-backups" / plan["sha256"][:16]
     _contained(backup_root, root)
+    if backup_root.exists() and not backup_root.is_dir():
+        raise ValueError("invalid library backup directory")
     journal_path = backup_root / "journal.json"
+    _contained(journal_path, root)
     journal = read_json(journal_path) if journal_path.exists() else {"plan": plan["sha256"], "items": {}}
-    if journal.get("plan") != plan["sha256"]:
+    if not isinstance(journal, dict) or journal.get("plan") != plan["sha256"]:
         raise ValueError("backup journal belongs to a different plan")
+    indexes = {str(i) for i in range(len(plan["actions"]))}
+    if not isinstance(journal.get("items"), dict) or any(
+        key not in indexes or not isinstance(state, dict)
+        or state.get("status") not in ("prepared", "applied", "rolled_back")
+        for key, state in journal["items"].items()
+    ):
+        raise ValueError("invalid backup journal entries")
+    if backup_root.is_dir() and any(entry.is_symlink() for entry in backup_root.iterdir()):
+        raise ValueError("symbolic links are not accepted in plan backups")
+
+    items = _preflight(plan, journal, backup_root, rollback)
+    failures = [{"index": item["index"], "status": "failed", "diagnostic": item["diagnostic"]}
+                for item in items if item["action"] == "conflict"]
+    if preview:
+        if read_plan(plan_path)["sha256"] != plan["sha256"]:
+            raise ValueError("plan changed during preview")
+        counts = dict.fromkeys(("apply", "resume", "rollback", "unchanged", "conflict"), 0)
+        for item in items:
+            counts[item["action"]] += 1
+        return {"status": "preview", "direction": "rollback" if rollback else "apply",
+                "mode": plan["mode"], "plan": str(plan_path), "sha256": plan["sha256"],
+                "ready": not failures, "total": len(items), "counts": counts, "items": items}
+    if failures:
+        return {"status": "failed", "items": failures, "plan": str(plan_path)}
     if rollback:
-        # Inspect the entire plan before separating any pair, then recheck each file
-        # at mutation time. Failure recovery during apply still runs best effort.
-        check = _restore(plan, journal, backup_root, preflight=True)
-        if check["status"] == "failed":
-            return check
+        # Recheck each file at mutation time. Failure recovery during apply is best effort.
         result = _restore(plan, journal, backup_root)
         if journal_path.exists():
             write_json(journal_path, journal)
         return result
-    # Preflight all sources and destinations before any mutation.
-    failures = []
-    for index, action in enumerate(plan["actions"]):
-        source, target = Path(action["source"]), Path(action["target"])
-        state = journal["items"].get(str(index), {})
-        try:
-            if state.get("status") == "applied" and not target.is_file():
-                raise ValueError("applied destination is missing")
-            if state.get("status") in {"applied", "prepared"} and target.exists():
-                target_hash = digest(target)
-                if target_hash == action["sha256"]:
-                    if state.get("status") == "applied":
-                        continue
-                    if _target_spelling_exists(target):
-                        source_backup = backup_root / f"{index}.source"
-                        if not source_backup.is_file() or digest(source_backup) != action["sha256"]:
-                            raise ValueError("source backup hash mismatch during resume")
-                        if action["operation"] == "replace":
-                            old_target = backup_root / f"{index}.target"
-                            if not old_target.is_file() or digest(old_target) != action.get("target_sha256"):
-                                raise ValueError("original destination backup hash mismatch during resume")
-                        if (action["operation"] == "move" and source.exists()
-                                and digest(source) != action["sha256"]):
-                            raise ValueError("source hash changed during resume")
-                        continue
-                elif not (state.get("status") == "prepared" and action["operation"] == "replace"
-                          and target_hash == action.get("target_sha256")):
-                    raise ValueError("applied destination hash changed")
-            source_backup = backup_root / f"{index}.source"
-            recoverable = (state.get("status") == "prepared" and not source.exists()
-                           and source_backup.is_file() and digest(source_backup) == action["sha256"])
-            if not recoverable and (not source.is_file() or digest(source) != action["sha256"]):
-                raise ValueError("source hash changed or source is missing")
-            if action["operation"] == "replace" and not target.exists():
-                original = backup_root / f"{index}.target"
-                if (state.get("status") != "prepared" or not original.is_file()
-                        or digest(original) != action.get("target_sha256")):
-                    raise ValueError("original replacement destination is missing")
-            if target.exists():
-                if _same_file(source, target):
-                    if action["operation"] != "move" or _target_spelling_exists(target):
-                        raise ValueError("destination aliases an existing source")
-                elif action["operation"] != "replace" or digest(target) != action.get("target_sha256"):
-                    raise ValueError("destination already exists; refusing to clobber")
-            if target.is_dir():
-                raise ValueError("destination is a directory")
-        except Exception as exc:
-            failures.append({"index": index, "status": "failed", "diagnostic": clean(str(exc))})
-    if failures:
-        return {"status": "failed", "items": failures, "plan": str(plan_path)}
     backup_root.mkdir(parents=True, exist_ok=True)
     results = []
     for index, action in enumerate(plan["actions"]):

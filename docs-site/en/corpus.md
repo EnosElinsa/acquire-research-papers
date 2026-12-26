@@ -20,7 +20,7 @@ Two pending states are expected:
 
 ## Checkpoints and reruns
 
-**Development build (unreleased).** Resume checks the specification and saved files against the manifest before contacting a source. New manifests include hashes for diagnostics and any pending metadata queue. Older v2 manifests can still be read with fewer checks. If files disagree, restore the complete checkpoint from a backup or use a fresh output directory. Also use a new directory after a review or selection manifest has been written. Keep `--result-file` outside the run.
+Resume checks the specification and saved files against the manifest before contacting a source. New manifests include hashes for diagnostics and any pending metadata queue. Older v2 manifests can still be read with fewer checks. If files disagree, restore the complete checkpoint from a backup or use a fresh output directory. Also use a new directory after a review or selection manifest has been written. Keep `--result-file` outside the run.
 
 Crossref and OpenAlex count distinct source IDs per collection or source. An early end before the promised total, a repeated page with no new IDs or a missing ID leaves coverage incomplete. Check the diagnostics and retry before review. DOI enrichment keeps only responses for the requested batch.
 
@@ -30,7 +30,7 @@ Venue presets let a specification name a venue by its short name, such as `name:
 
 After review, [acquisition](acquisition.md) delivers only the frozen selection. The [skill's corpus reference](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/corpus-mode.md) holds the complete agent-facing contract.
 
-In the development build, a corpus without venues needs a search provider. Configure one with `arp config setup openalex` or `arp config setup semantic_scholar`, then rerun in the same directory. When some keywords fail, a rerun retries unfinished queries and preserves completed years. A DOI lookup failure leaves completed searches intact, even if the search provider is temporarily unavailable during enrichment.
+A corpus without venues needs a search provider. Configure one with `arp config setup openalex` or `arp config setup semantic_scholar`, then rerun in the same directory. When some keywords fail, a rerun retries unfinished queries and preserves completed years. A DOI lookup failure leaves completed searches intact, even if the search provider is temporarily unavailable during enrichment.
 
 If a provider returns conflicting paper identities, valid records are kept. The next attempt may repeat the entire query batch because records lack individual query labels. An older checkpoint that grouped successes and errors by provider may repeat that provider once.
 
@@ -46,4 +46,4 @@ The search runs on Crossref and Semantic Scholar without a key and on OpenAlex w
 
 When a source returns results for some queries and errors for others, a rerun keeps the successful queries and completed venue/year coverage. A timeout that prevents a source returning any batch still requires retrying that source. Use `--fresh` to repeat the entire search, especially for URL-only records from versions before 0.17.1 where IDs differing only by case could have been merged.
 
-In the development build, `--venue` limits candidates even without `--year`. Add a year to enumerate that venue as well. Repeated venues are alternatives. Combined with `--issn` or `--preset`, a result must also match one of the requested journal identifiers or presets. The first scoped search after upgrading refreshes older cached results.
+`--venue` limits candidates even without `--year`. Add a year to enumerate that venue as well. Repeated venues are alternatives. Combined with `--issn` or `--preset`, a result must also match one of the requested journal identifiers or presets. The first scoped search after upgrading refreshes older cached results.

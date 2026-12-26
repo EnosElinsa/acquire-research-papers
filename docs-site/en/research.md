@@ -90,15 +90,15 @@ By default, comparison reads only local discovery files. The optional result fil
 
 New extensions bind the parent's brief, candidates and available discovery file hashes. A 0.18.0 extension reports `lineage: brief_and_candidates_only`. Identical briefs and candidates from different runs cannot be distinguished with these older links. Check the order yourself in that case. Comparison never carries review decisions forward.
 
-### Which queries keep finding papers? (Unreleased)
+### Which queries keep finding papers?
 
-In a development checkout, read `query_trends.queries` in the same comparison. For each exact query, compare `rounds_with_new` with `measured_rounds`. For example, 2 out of 3 means the query added a paper in two measured rounds. Inspect `rounds` for search depth, failures and reused requests. Run numbers start at 1 in command order.
+Read `query_trends.queries` in the same comparison. For each exact query, compare `rounds_with_new` with `measured_rounds`. For example, 2 out of 3 means the query added a paper in two measured rounds. Inspect `rounds` for search depth, failures and reused requests. Run numbers start at 1 in command order.
 
 Discovery saves `query_activity` in `search-saturation.json`. Within a round, `new` credits the first query that introduced a paper, before ranking and truncation. The sum across rounds can count a paper twice if it leaves and returns. A genuine empty response counts as zero. Only `complete` and `partial` rounds contribute to the totals. Treat partial results with caution. A `failed`, `reused` or `unavailable` round gives no evidence of saturation. If `measured_rounds` is zero, there is no measurement. Older snapshots without these records appear in `unmeasured_runs`.
 
-### Which new papers made the selection? (Unreleased)
+### Which new papers made the selection?
 
-In the development build, add `--include-review` to verify each snapshot's local decisions and count the outcomes. The comparison omits reviewer names and reasons.
+Add `--include-review` to verify each snapshot's local decisions and count the outcomes. The comparison omits reviewer names and reasons.
 
 ```text
 arp compare research --run run-1 --run run-2 --include-review --result-file impact.json
@@ -111,7 +111,7 @@ arp compare research --run run-1 --run run-2 --include-review --result-file impa
 
 Keep input decisions in a separate file. A resumed review verifies the saved decisions, brief and candidate snapshot against available hashes. Repeating a frozen review with identical decisions leaves it unchanged. If a frozen file is missing or inconsistent, restore the complete snapshot or review a new run. The CLI attempts to restore the previous review on a write error. Keep backups for power loss or persistent storage failures.
 
-### Did the search find more relevant papers? (Unreleased) {#evaluate-searches}
+### Did the search find more relevant papers? {#evaluate-searches}
 
 Use a fixed set of independent judgments for the same `question_type` and exact `research_question`. Include relevant papers missed by every run. Building a list from only the papers you selected can inflate both scores. Keep the UTF-8 file `labels.json` separate from your runs and output. This synthetic example uses four labels.
 
@@ -153,7 +153,15 @@ A zero denominator gives `null`. Check `unjudged` and `missing_abstract_rate` al
 
 The [three synthetic regression topics](https://github.com/EnosElinsa/acquire-research-papers/blob/main/tests/integration/test_research_quality_cases.py) cover displacement at a fixed cutoff, recovery after a retry, and the effects of changing `max_candidates`. The forest mapping example tracks tied scores and duplicate DOIs. An empty ranking with known relevant labels has zero recall and undefined precision. These scores apply only to the supplied judgments. A broader literature recall claim requires independent evidence.
 
-Development builds retain valid entries from a malformed search or citation response and retry the affected request on extension. Empty or truncated snapshots cannot suppress a retry. If you suspect an older run silently recorded an error as success, start a new search without `--extend`.
+The CLI retains valid entries from a malformed search or citation response and retries the affected request on extension. Empty or truncated snapshots cannot suppress a retry. If you suspect an older run silently recorded an error as success, start a new search without `--extend`.
+
+### Compare search providers {#provider-results}
+
+Run the [comparison with independent labels](#evaluate-searches). Each entry in `evaluation.runs[].providers` describes one provider and search route (`keyword` or `graph`). `returned` counts distinct in-scope candidates the provider found in this round, before the ranking cutoff. `ranked` counts the ones retained in the merged ranking. The difference is `dropped_by_limit`.
+
+Compare `evaluation` with `ranked_evaluation` to see whether a relevant hit was lost at the cutoff. Both use the full set of relevant labels for recall. For example, if a provider found three of four labeled relevant papers and two survived ranking, recall changes from 0.75 to 0.50.
+
+A paper can count once for each provider that found it. Do not add these rows together. Inherited metadata alone gives no credit. Check `attempted`, `reused` and `failed` before comparing providers. `partial` scores cover usable hits only. Fully reused or failed requests without usable hits have no measured score. An older snapshot without provider activity reports `providers: null`. Citation routes can share seeds and depend on earlier keyword results.
 
 ## Reference
 

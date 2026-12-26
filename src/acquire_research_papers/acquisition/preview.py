@@ -24,12 +24,21 @@ from acquire_research_papers.run_context import lock_state
 def check_preview_writer(args: argparse.Namespace, target: Path, option: str) -> None:
     """Keep explicit reports and job files out of the directories being inspected."""
     target = resolve_path(target)
-    roots = [args.directory] if args.command == "library" else [args.output]
+    plan_path = getattr(args, "library_plan", None)
+    if args.command == "library" and args.library_mode == "apply":
+        plan_path = args.plan_option or args.plan
+        if plan_path is None or (args.plan and args.plan_option and args.plan != args.plan_option):
+            raise ValueError("provide one plan path using --plan or the positional argument")
+        roots = [plan_path]
+    else:
+        roots = [args.directory] if args.command == "library" else [args.output]
     if getattr(args, "reuse_from", None) is not None:
         roots.append(args.reuse_from)
-    if getattr(args, "library_plan", None) is not None:
+    if plan_path is not None:
+        # Derived chapters may also live outside both declared roots.
+        roots.append(plan_path.resolve().parent / ".arp-staging")
         try:
-            plan = read_json(args.library_plan)
+            plan = read_json(plan_path)
         except ValueError:
             # A separate report can still receive the plan error from dispatch.
             plan = None
@@ -38,8 +47,6 @@ def check_preview_writer(args: argparse.Namespace, target: Path, option: str) ->
                 root = plan.get(field)
                 if isinstance(root, str) and root:
                     roots.append(Path(root))
-            # Derived chapters may also live outside both declared roots.
-            roots.append(args.library_plan.resolve().parent / ".arp-staging")
     if inside_directories(target, roots):
         raise ValueError(f"{option} must stay outside the directories being previewed")
 

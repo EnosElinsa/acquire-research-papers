@@ -25,7 +25,7 @@
 - 大批量认证下载采取保守顺序执行，可能耗时较长。
 - 现有目录的导入和整理要求明确评审带哈希计划；PDF/引用身份不明的记录仍需人工核验。
 - 内部通用出版社 adapter 尚未成为公开插件系统。
-- [开发版评估命令](research.md#evaluate-searches)只衡量所给标注集上的表现。目前没有跨领域标注基准支持普遍的 precision/recall 声明。
+- [评估命令](research.md#evaluate-searches)只衡量所给标注集上的表现。目前没有跨领域标注基准支持普遍的 precision/recall 声明。
 
 ## 负责任使用
 

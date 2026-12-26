@@ -1091,7 +1091,7 @@ class Application:
             "delivered": ledger.delivered,
             "manual_required": ledger.manual_required,
             "retryable": ledger.retryable,
-            **({"next_retry_at": ledger.next_retry_at} if ledger.next_retry_at else {}),
+            **ledger.retry_summary(),
             "contract_error": ledger.contract_error,
         }
 
@@ -1952,7 +1952,7 @@ def _run_cli(
                     "delivered": result.delivered,
                     "manual_required": result.manual_required,
                     "retryable": result.retryable,
-                    **({"next_retry_at": result.next_retry_at} if result.next_retry_at else {}),
+                    **result.retry_summary(),
                     "contract_error": result.contract_error,
                     "not_retried": result.not_retried,
                     "complete": result.complete,
@@ -1986,8 +1986,7 @@ def _run_cli(
                     "acquisition_pending": result.acquisition_pending,
                     "parsing_pending": result.parsing_pending,
                     "not_retried": result.acquisition.not_retried,
-                    **({"next_retry_at": result.acquisition.next_retry_at}
-                       if result.acquisition.next_retry_at else {}),
+                    **result.acquisition.retry_summary(),
                 }
             )
             return 0

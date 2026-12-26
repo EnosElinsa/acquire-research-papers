@@ -39,6 +39,8 @@ def register(subparsers) -> None:
     apply.add_argument("plan", type=Path, nargs="?")
     apply.add_argument("--plan", dest="plan_option", type=Path)
     apply.add_argument("--rollback", action="store_true")
+    apply.add_argument("--preview", action="store_true",
+                       help="check apply or rollback and show file changes without writing")
 
 
 def register_author(discover_modes) -> None:
@@ -60,7 +62,7 @@ def dispatch(args, *, application=None) -> dict | None:
         path = args.plan_option or args.plan
         if path is None or (args.plan_option and args.plan and args.plan_option != args.plan):
             raise ValueError("provide one plan path using --plan or the positional argument")
-        return apply_plan(path, rollback=args.rollback)
+        return apply_plan(path, rollback=args.rollback, preview=args.preview)
     metadata = read_json(args.metadata) if args.metadata else None
     if args.metadata is not None and not isinstance(metadata, dict):
         raise ValueError("metadata evidence must be a DOI-to-record object")

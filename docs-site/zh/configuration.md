@@ -49,7 +49,7 @@ direct_hosts = ["api.crossref.org"]
 
 首次创建配置时先执行 `arp config init`，再追加网络配置，并保留原有的 `[credentials]`。
 
-开发版离线运行 `doctor` 时会显示路由设置的来源与主机数量 `direct_host_count`，隐藏具体域名。`network.status: checked` 只表示列表格式正确。启用远程检查后才会创建诊断客户端、测试连接。代理或 TLS 配置错误可能导致请求未发出（`remote.checked: false`），此时先检查代理地址和证书路径。
+离线运行 `doctor` 时会显示路由设置的来源与主机数量 `direct_host_count`，隐藏具体域名。`network.status: checked` 只表示列表格式正确。启用远程检查后才会创建诊断客户端、测试连接。代理或 TLS 配置错误可能导致请求未发出（`remote.checked: false`），此时先检查代理地址和证书路径。
 
 ## 命名院校档案
 

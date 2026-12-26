@@ -27,7 +27,7 @@ Crossref、OpenAlex、Semantic Scholar、普通仓库和镜像都不能满足最
 
 ## 在新冻结选集中复用论文 {#reuse-delivery}
 
-**仅开发版支持。** v0.19.0 没有这两个复用选项。选集未变化时，在原输出目录重跑原命令即可。
+选集未变化时，在原输出目录重跑原命令即可。
 
 第二轮评审完成后，保留第一轮的交付目录和冻结清单，同时传入下面两个复用选项。新旧交付目录必须分开，不能相互包含。
 
@@ -43,7 +43,7 @@ arp acquire corpus --selection review-2/selection-manifest.json --output deliver
 
 ## 离线预览本批任务 {#preview-acquisition}
 
-**仅开发版支持。** 给 `acquire corpus` 或 `acquire selection` 加上 `--preview`，就能预览首次获取或断点续跑。命令只读选集和已有交付，不启动浏览器、不联系出版社，也不会创建输出目录或改写账本。
+给 `acquire corpus` 或 `acquire selection` 加上 `--preview`，就能预览首次获取或断点续跑。命令只读选集和已有交付，不启动浏览器、不联系出版社，也不会创建输出目录或改写账本。
 
 ```text
 arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json
@@ -75,7 +75,7 @@ IEEE 的 PDF 或引用请求超时、浏览器意外失败时，会在五秒后�
 
 运行时间超过 Agent 命令超时的命令，可以用 `--background <任务目录>` 在独立进程中运行；`arp job status` 报告进度和最终结果，并把结果中的状态、错误码和说明放到最外层，`arp job list` 列出全部任务。任何命令都可以加 `--result-file <路径>`，把 JSON 结果同时写入该文件。
 
-### 开发版改动（尚未发布）
+### 分开存放报告与已核验的文件
 
 为结果文件取一个独立的文件名，例如 `out/result.json`。文件应放在论文集和研究运行目录之外，避开输入、配置、已下载的文件、下载账本和任务记录。请完整拼写 `--background` 并只传一次。若返回 `started` 且 `metadata_written: false`，进程已经启动。请直接查看任务目录中的进度、输出和退出记录，避免重复启动。
 
@@ -83,7 +83,7 @@ IEEE 的 PDF 或引用请求超时、浏览器意外失败时，会在五秒后�
 
 ## 遇到 HTTP 429 后何时重试 {#retry-after}
 
-**仅开发版支持。** 批量运行 `fetch --input-file`、`acquire corpus`、`acquire selection` 或 `acquire research` 时，若服务端通过 `Retry-After` 给出正数秒数或未来的 HTTP 日期，工具就会记录重试时间。交付目录中的 `.arp-acquisition/retry-after.json` 只保存主机名和 UTC 时间。研究任务使用运行目录下的 `acquisition` 子目录。请随交付目录保留这个文件。各目录独立记录。
+批量运行 `fetch --input-file`、`acquire corpus`、`acquire selection` 或 `acquire research` 时，若服务端通过 `Retry-After` 给出正数秒数或未来的 HTTP 日期，工具就会记录重试时间。交付目录中的 `.arp-acquisition/retry-after.json` 只保存主机名和 UTC 时间。研究任务使用运行目录下的 `acquisition` 子目录。请随交付目录保留这个文件。各目录独立记录。
 
 每次重跑会在启动时检查时间。doi.org 限流时，各出版社需要经过该服务的 DOI 请求都会暂停，出版社直链仍可使用。若解析服务和出版社都限流，需等到两者中较晚的重试时间。已核验的本地文件、旧交付中可复制的论文以及其他可访问的主机都会继续处理。`--retry-manual` 可以重试先前遭拒的论文，仍会遵守有效的限流时间。
 
@@ -94,6 +94,17 @@ arp acquire corpus --preview --selection review-2/selection-manifest.json --outp
 若有论文需要等待，预览会返回 `counts.wait`，并在每篇的 `reason` 中标明 `retry_after`。`retry_at` 是该篇的重试时间，`next_retry_at` 是本批论文中最早的未来重试时间。账本和 `retryable-downloads.csv` 也会逐篇列出时间。例如，`retry_at` 为 `2027-01-01T09:10:00+00:00` 时，可在当天 UTC 09:10 起重跑原命令。其他论文可能还需继续等待。
 
 命令结束后不会自动启动任务。若 429 没有提供有效等待时间，该主机只在本批剩余时间内暂停。若等待记录无法读取，请先检查或恢复文件。请把报告、后台任务和 `--run` 目录放在 `.arp-acquisition` 之外。
+
+## 查看后台任务的重试倒计时 {#job-retries}
+
+```text
+arp job status --job jobs/batch
+arp job list
+```
+
+每次查询都会重新计算 `retry_in_seconds`。`retry_due` 表示至少有一项记录已到重试时间。例如，两个主机分别要求等到 UTC 09:10 和 09:20，在 09:12 查询时会显示 `retry_due: true`，`next_retry_at` 为 09:20，第二个主机还要等 480 秒。全部到期后，倒计时为 0，仍可看到最后一个时间。
+
+已结束的任务使用当时保存的结果。论文集和研究任务会在 `retry_deadlines` 中列出所有不同的重试时间。旧结果可能只有最早的时间。清单执行期间，`job status` 可根据最近的进度估算等待时间，`job list` 只汇总最终结果。若其他任务已更新同一交付目录，重跑前可用 `--preview` 核实当前情况。
 
 ## DOI 清单
 

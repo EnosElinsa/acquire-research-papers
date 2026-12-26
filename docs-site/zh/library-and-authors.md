@@ -21,9 +21,24 @@ arp library apply --plan <plan.json> --rollback
 
 请保留计划和论文库内的 `.arp-backups` 备份。执行前会检查全部来源和目标。回滚前会预检整份计划，发现后续编辑或备份损坏时会停止，避免覆盖改动。请处理报告中的冲突后再重试。Linux 和 macOS 上新建的备份和恢复副本默认只允许所有者读写，共享前请检查权限。
 
+## 预览执行或回滚操作 {#preview-plan}
+
+应用计划前，用第一条命令检查将要执行的操作。应用之后，用第二条命令查看回滚会恢复或移除的文件。
+
+```text
+arp library apply --plan staging/plan.json --preview
+arp library apply --plan staging/plan.json --rollback --preview
+```
+
+先看 `ready`。预览正常完成时退出码为 0，即使 `ready` 为假也一样。只要有一项冲突，整批操作就会停止。请根据 `items[].diagnostic` 排查。计划损坏或有其他进程正在写入时，预览本身可能失败，退出码为 64。
+
+`items` 按实际操作顺序排列，回滚时逆序。`index` 保留原计划从 0 开始的序号。逐项查看 `changes`，可以看到回滚复制通常要删除目标副本（`remove_target`），回滚移动还可能需要恢复源文件（`restore_source`），回滚替换可能要从备份恢复原目标（`restore_target`）。`resume` 表示继续中断的操作，`unchanged` 表示无需处理。变更列表为空时也可能只需更新操作日志。
+
+预览不创建论文库、备份或日志。请将 `--result-file` 与 `--background` 放在来源、目标和暂存目录之外。确认执行时再移除 `--preview`，命令会重新核验计划和文件。
+
 ## 离线预估论文库更新 {#preview-library}
 
-**仅开发版支持。** 暂存更新前，可以先估算需要获取的论文数量。第一条命令只读本地文件，第二条还会读取你提供的、以 DOI 为键的元数据。
+暂存更新前，可以先估算需要获取的论文数量。第一条命令只读本地文件，第二条还会读取你提供的、以 DOI 为键的元数据。
 
 ```text
 arp library update papers --preview
@@ -36,7 +51,7 @@ arp library update papers --preview --metadata evidence.json --result-file repor
 
 ## 检查计划会影响哪些交付文件 {#plan-impact}
 
-**仅开发版支持。** 执行整理计划前，可以先对照当前交付目录，也可以加上上一轮的交付目录。下面的命令同时检查两者。
+执行整理计划前，可以先对照当前交付目录，也可以加上上一轮的交付目录。下面的命令同时检查两者。
 
 ```text
 arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json --library-plan staging/plan.json

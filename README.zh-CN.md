@@ -65,12 +65,12 @@ python "$skill/scripts/arp.py" config status
 
 ### 发布文件与手动安装
 
-[v0.19.0 发布页](https://github.com/EnosElinsa/acquire-research-papers/releases/tag/v0.19.0)提供：
+[v0.20.0 发布页](https://github.com/EnosElinsa/acquire-research-papers/releases/tag/v0.20.0)提供：
 
 | 文件 | 用途 |
 | --- | --- |
-| `acquire-research-papers-skill-0.19.0.zip` | 解压后，将其中的 `acquire-research-papers/` 文件夹复制到新的 skill 目录。包含指令、参考资料、schemas、启动器和固定运行版本清单。 |
-| `acquire_research_papers-0.19.0-py3-none-any.whl` | 用 `uv tool install <wheel-path>` 单独安装 CLI；也可将其绝对路径设置为 `ARP_LOCAL_WHEEL`，供启动器从本地加载。摘要校验仍然生效。 |
+| `acquire-research-papers-skill-0.20.0.zip` | 解压后，将其中的 `acquire-research-papers/` 文件夹复制到新的 skill 目录。包含指令、参考资料、schemas、启动器和固定运行版本清单。 |
+| `acquire_research_papers-0.20.0-py3-none-any.whl` | 用 `uv tool install <wheel-path>` 单独安装 CLI；也可将其绝对路径设置为 `ARP_LOCAL_WHEEL`，供启动器从本地加载。摘要校验仍然生效。 |
 | `SHA256SUMS` | PowerShell 使用 `Get-FileHash <path> -Algorithm SHA256`，Linux 使用 `sha256sum <path>`，与清单核对下载文件。 |
 
 不要把源码压缩包或开发 checkout 整体复制为 skill。启动和迁移问题见 [SUPPORT.md](https://github.com/EnosElinsa/acquire-research-papers/blob/main/SUPPORT.md)。
@@ -134,17 +134,17 @@ arp evidence research --run <research-run> --records <evidence-review.jsonl>
 
 无法访问的论文继续留在冻结选集中，并写入 `manual-download.csv`；临时失败写入 `retryable-downloads.csv`。重跑会从断点继续。详见[论文集检索](https://enoselinsa.github.io/acquire-research-papers/zh/corpus/)和[自动获取](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/)。
 
-开发版可用 `--preview` [预估论文库更新](https://enoselinsa.github.io/acquire-research-papers/zh/library-and-authors/#preview-library)或[查看本批任务](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#preview-acquisition)。用 `--reuse-from` 和 `--reuse-selection` 可[在新选集中复用已核验的文件](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#reuse-delivery)。批量获取 IEEE 论文前，可用院校档案[先验证一篇论文](https://enoselinsa.github.io/acquire-research-papers/zh/ieee/#check-one-paper)。
+可用 `--preview` [预估论文库更新](https://enoselinsa.github.io/acquire-research-papers/zh/library-and-authors/#preview-library)或[查看本批任务](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#preview-acquisition)。用 `--reuse-from` 和 `--reuse-selection` 可[在新选集中复用已核验的文件](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#reuse-delivery)。批量获取 IEEE 论文前，可用院校档案[先验证一篇论文](https://enoselinsa.github.io/acquire-research-papers/zh/ieee/#check-one-paper)。
 
-整理交付目录前，可先[检查计划会移动或替换哪些文件](https://enoselinsa.github.io/acquire-research-papers/zh/library-and-authors/#plan-impact)。若服务端返回 HTTP 429 和有效的 `Retry-After`，开发版会在同一交付目录中[记住重试时间](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#retry-after)，重跑时仍然生效。
+用 `arp library apply --plan plan.json --preview` [预览执行或回滚操作](https://enoselinsa.github.io/acquire-research-papers/zh/library-and-authors/#preview-plan)。整理交付目录前，可先[检查计划会移动或替换哪些文件](https://enoselinsa.github.io/acquire-research-papers/zh/library-and-authors/#plan-impact)。若服务端返回 HTTP 429 和有效的 `Retry-After`，工具会在同一交付目录中[记住重试时间](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#retry-after)，重跑时仍然生效。用 `arp job list` 可[查看倒计时](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#job-retries)。
 
 ## 文献调研实际如何工作
 
 可靠的文献调研不能只运行一次关键词搜索。skill 使用四轮互补检索（直接术语、机制拆解、引用扩展和主动证伪），并组织成明确分阶段、可恢复的流程：
 
 - `discover research` 使用 Crossref 以及已配置的 Semantic Scholar/OpenAlex 搜索，并把有边界的引用图扩展写入 `citation-graph.json`。`search-saturation.json` 记录最后几轮查询和引用图步骤是否仍在新增论文，其中的信号说明是否需要扩大 brief 或引用图。发现阶段返回 `status: review_required`。
-- 要扩大同一问题的检索范围，运行 `arp discover research --brief wider.yaml --extend <research-run>`。程序会重试失败请求，把新检索结果与已核验的候选合并。在返回的 `run_manifest` 所在目录评审新快照，原来的冻结选集保持不变。用 `arp compare research --run run-1 --run run-2` 离线比较相邻快照。开发版可加 `--include-review`，逐轮查看每条查询带来的新论文中有多少进入候选排名、多少最终入选。
-- 有独立标注时，开发版可在同一命令中加 [`--labels labels.json`](https://enoselinsa.github.io/acquire-research-papers/zh/research/#evaluate-searches)，检查有多少相关论文进入或退出排名，以及还有多少候选未标注。
+- 要扩大同一问题的检索范围，运行 `arp discover research --brief wider.yaml --extend <research-run>`。程序会重试失败请求，把新检索结果与已核验的候选合并。在返回的 `run_manifest` 所在目录评审新快照，原来的冻结选集保持不变。用 `arp compare research --run run-1 --run run-2` 离线比较相邻快照。可加 `--include-review`，逐轮查看每条查询带来的新论文中有多少进入候选排名、多少最终入选。
+- 有独立标注时，可[比较各来源在排名截断前后的表现](https://enoselinsa.github.io/acquire-research-papers/zh/research/#provider-results)。在同一命令中加 [`--labels labels.json`](https://enoselinsa.github.io/acquire-research-papers/zh/research/#evaluate-searches)，检查有多少相关论文进入或退出排名，以及还有多少候选未标注。
 - `review research` 要求当前 Agent 对每个哈希绑定候选明确给出 include/exclude 决定，然后冻结需要全文核验的最相近论文。
 - `acquire research` 复用正式出版社获取流程，并通过 MinerU 缓存解析已核验 PDF。
 - `evidence research` 校验论文 ID、哈希、claim、位置和摘录后写出报告；`--export-csv` 增加 `papers.csv` 和 `claim-coverage.csv`。

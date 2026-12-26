@@ -120,6 +120,9 @@ def test_parallel_publishers_resume_on_independent_deadlines(tmp_path, client, c
         selection.manifest_path, tmp_path / "new")
     assert first.next_retry_at == (START + timedelta(minutes=1)).isoformat()
     assert first.delivered == 1 and first.retryable == 2
+    summary = execute("corpus", selection)
+    assert summary["retry_deadlines"] == [first.next_retry_at, DEADLINE]
+    assert not calls
     clock(60)
     preview = execute("selection", selection, "--preview")
     assert [item["action"] for item in preview["items"]] == ["wait", "acquire", "keep"]

@@ -25,7 +25,7 @@ from acquire_research_papers.research.evidence import EvidenceRecord
 from acquire_research_papers.research.followup import PriorDiscovery, request_id
 from acquire_research_papers.research.planner import ResearchPlan, ResearchPlanner
 from acquire_research_papers.research.saturation import StepYield, assess
-from acquire_research_papers.research.state import research_candidate_id
+from acquire_research_papers.research.state import research_candidate_id, research_identity_id
 
 
 _ISSN = re.compile(r"\d{4}-\d{3}[\dXx]")
@@ -174,6 +174,15 @@ class GraphDiagnostic:
     direction: str
     provider: str
     error: str
+
+
+@dataclass
+class _ProviderActivity:
+    """Live calls only. Paper provenance can also include inherited metadata."""
+    attempted: int = 0
+    reused: int = 0
+    failed: int = 0
+    hits: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -345,6 +354,14 @@ class ResearchDiscoverer:
         pass_yields: list[StepYield] = []
         query_activity: list[dict[str, Any]] = []
         search_scope = scope_request(research_scope, rows_per_query)
+        providers: dict[tuple[str, str], _ProviderActivity] = {}
+
+        def record_call(kind: str, function, index: int) -> _ProviderActivity:
+            provider = self._provider(function)
+            # Anonymous custom callables have no stable name across configurations.
+            if provider == "graph-provider" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", provider):
+                provider = f"custom-{index + 1}"
+            return providers.setdefault((kind, provider), _ProviderActivity())
 
         def search(searcher, text: str) -> tuple[tuple[CandidateMetadata, ...], Exception | None]:
             try:
@@ -385,13 +402,16 @@ class ResearchDiscoverer:
         for query in plan.queries:
             pending = []
             for index, searcher in enumerate(self.searchers):
+                stats = record_call("keyword", searcher, index)
                 token = request_id("query", self._service(searcher, index), research_scope,
                                    query.query, rows_per_query)
                 if prior and token in prior.completed:
                     reused += 1
+                    stats.reused += 1
                     completed.add(token)
                 else:
-                    pending.append((token, searcher))
+                    stats.attempted += 1
+                    pending.append((token, searcher, stats))
             route = request_id("route", query.query)
             activity = {"route_id": route, "rows_per_query": rows_per_query,
                         "attempted": len(pending), "reused": len(self.searchers) - len(pending),
@@ -411,9 +431,10 @@ class ResearchDiscoverer:
                     outcomes = list(pool.map(lambda item: search(item[1], query.query), pending))
             else:
                 outcomes = [search(pending[0][1], query.query)]
-            for (token, searcher), (searched, error) in zip(pending, outcomes, strict=True):
+            for (token, searcher, stats), (searched, error) in zip(pending, outcomes, strict=True):
                 if error is not None:
                     failed += 1
+                    stats.failed += 1
                     diagnostics.append(
                         GraphDiagnostic(
                             seed="",
@@ -427,6 +448,7 @@ class ResearchDiscoverer:
                     searched, token, "", f"search:{query.kind}", self._provider(searcher),
                 ):
                     returned.add(key)
+                    stats.hits.add(key)
                     passes = query_passes.setdefault(key, [])
                     if query.kind not in passes:
                         passes.append(query.kind)
@@ -434,6 +456,7 @@ class ResearchDiscoverer:
                         query_routes[key].append(route)
                 if token not in completed:
                     failed += 1
+                    stats.failed += 1
             added = len(discovered) - previous_count
             activity.update(returned=len(returned), new=added, failed=failed)
             pass_yields.append(StepYield(query.kind, len(returned), added, failed))
@@ -483,18 +506,22 @@ class ResearchDiscoverer:
                 failed = 0
                 attempted = False
                 for index, expander in enumerate(self.graph_expanders):
+                    stats = record_call("graph", expander, index)
                     token = request_id("graph", self._service(expander, index), research_scope,
                                        seed, direction, graph_limit)
                     if prior and token in prior.completed:
                         reused += 1
+                        stats.reused += 1
                         completed.add(token)
                         continue
                     attempted = True
                     attempts += 1
+                    stats.attempted += 1
                     try:
                         expanded = _provider_rows(expander(seed, direction, graph_limit))
                     except Exception as exc:
                         failed += 1
+                        stats.failed += 1
                         diagnostics.append(
                             GraphDiagnostic(
                                 seed=seed,
@@ -508,6 +535,7 @@ class ResearchDiscoverer:
                         expanded, token, seed, direction, self._provider(expander),
                     ):
                         returned.add(key)
+                        stats.hits.add(key)
                         provider = self._provider(expander, candidate)
                         path = {
                             "seed": seed,
@@ -526,6 +554,7 @@ class ResearchDiscoverer:
                         edges[edge] = None
                     if token not in completed:
                         failed += 1
+                        stats.failed += 1
                 if attempted:
                     frontier_yields.append(StepYield(f"{seed} {direction}", len(returned),
                                                      len(discovered) - previous_count, failed))
@@ -585,6 +614,14 @@ class ResearchDiscoverer:
         for row in query_activity:
             row["ranked_new_ids"] = ranked_by_route[row["route_id"]]
         saturation["query_activity"] = query_activity
+        # Save a deduplicated set even for papers below the rank cutoff. Never
+        # infer a service's hits from another service's data in merged records.
+        saturation["provider_activity"] = [
+            {"kind": kind, "provider": provider, "attempted": stats.attempted,
+             "reused": stats.reused, "failed": stats.failed,
+             "candidate_ids": sorted(map(research_identity_id, stats.hits))}
+            for (kind, provider), stats in sorted(providers.items())
+        ]
         follow_up = None
         if prior:
             follow_up = {

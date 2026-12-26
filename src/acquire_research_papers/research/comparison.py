@@ -49,6 +49,7 @@ class Snapshot:
     activity: list[dict[str, Any]] | None
     review: Review | None
     attributed: bool
+    providers: list[dict[str, Any]] | None
 
     def source_groups(self) -> dict[str | None, set[str]]:
         groups: dict[str | None, set[str]] = {}
@@ -93,6 +94,7 @@ class Snapshot:
         signals = None
         activity = None
         attributed = False
+        providers = None
         if "search_saturation_sha256" in manifest:
             record = json.loads((root / "search-saturation.json").read_text(encoding="utf8"))
             if not isinstance(record, dict) or record.get("follow_up") != manifest.get("follow_up"):
@@ -105,7 +107,9 @@ class Snapshot:
                 if review is not None or labels is not None:
                     attributed = _attribute(record["query_activity"], activity, papers, review,
                                             manifest, previous, labels)
-        return cls(root, manifest, papers, signals, activity, review, attributed)
+            if labels is not None and "provider_activity" in record:
+                providers = labels.measure_providers(record, set(papers), activity)
+        return cls(root, manifest, papers, signals, activity, review, attributed, providers)
 
 
 def _activity(rows: object, routes: list[str]) -> list[dict[str, Any]]:

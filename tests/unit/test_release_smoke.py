@@ -101,6 +101,21 @@ def test_a_transient_fetch_is_retried_once_into_a_fresh_directory(tmp_path):
     assert outputs[0] != outputs[1]
 
 
+def test_smoke_does_not_retry_before_a_publishers_deadline(tmp_path):
+    for delay, retried in [(31, False), (30, True), (2, True)]:
+        calls, pauses = [], []
+
+        def fetch(output):
+            calls.append(output)
+            return 75, {"error_code": "rate_limited", "retry_after_seconds": delay}, ""
+
+        assert release_smoke.fetch_with_retry(
+            fetch, tmp_path, ("delivered",), pause=30, sleeper=pauses.append,
+        ) == ("rate_limited", retried)
+        assert len(calls) == 1 + int(retried)
+        assert pauses == ([30] if retried else [])
+
+
 def test_a_lasting_or_non_transient_failure_is_not_retried_forever(tmp_path):
     calls = []
 

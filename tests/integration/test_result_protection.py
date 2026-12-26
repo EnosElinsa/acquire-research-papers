@@ -6,6 +6,50 @@ from acquire_research_papers import jobs
 from acquire_research_papers.cli import Application, _research_context, run_cli
 
 
+@pytest.mark.parametrize("option", ["--result-file", "--background"])
+@pytest.mark.parametrize("relative", [
+    "source/original.bib", "library/next.pdf", "library/.arp-backups/journal.json",
+    "plans/.arp-staging/derived.bib", "plans/plan.json",
+])
+def test_plan_preview_keeps_reports_and_jobs_out_of_inputs(
+    tmp_path, monkeypatch, capsys, option, relative,
+):
+    from acquire_research_papers.library.plans import save_plan
+
+    monkeypatch.setattr(jobs, "start", lambda *a, **kw: pytest.fail("unexpected job"))
+    plan = tmp_path / "plans/plan.json"
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "original.bib").write_bytes(b"original")
+    save_plan([], source_root=source, target_root=tmp_path / "library", output=plan, mode="import")
+    original = plan.read_bytes()
+    path = tmp_path / relative
+    for flags in ([str(plan)], ["--plan", str(plan), "--rollback"]):
+        assert run_cli([option, str(path), "library", "apply", "--preview", *flags]) == 64
+        error = json.loads(capsys.readouterr().out)
+        assert option in error["message"]
+    assert (source / "original.bib").read_bytes() == b"original" and plan.read_bytes() == original
+    assert not (tmp_path / "library").exists()
+    assert not (plan.parent / ".arp-staging").exists()
+
+
+def test_plan_preview_can_save_a_separate_report_only_for_one_plan(tmp_path, capsys):
+    from acquire_research_papers.library.plans import save_plan
+
+    plan = tmp_path / "plan.json"
+    target = tmp_path / "library"
+    report = tmp_path / "reports/result.json"
+    save_plan([], source_root=tmp_path / "source", target_root=target, output=plan, mode="import")
+    cmd = ["library", "apply", str(plan), "--preview", "--result-file", str(report)]
+    assert run_cli([*cmd, "--plan", str(tmp_path / "different.json")]) == 64
+    assert "one plan" in json.loads(capsys.readouterr().out)["message"]
+    assert not report.exists()
+    assert run_cli(cmd) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ready"] and result == json.loads(report.read_bytes())
+    assert not target.exists()
+
+
 @pytest.mark.parametrize(("argv", "path"), [
     (["fetch", "--input-file", "papers", "--output", "out"], "papers"),
     (["fetch", "--input-file", "papers", "--output", "out"], "out/fetch-ledger.jsonl"),

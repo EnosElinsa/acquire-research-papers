@@ -17,14 +17,14 @@ Audit records PDF/BIB hashes, DOI/title evidence, pairing confidence, invalid/mi
 
 Audit emits `audit.json` and `report.md`, plus `manual-download.csv` only when action is pending. Add `--export-csv` to `library audit` for `audit.csv`. Resolved queues and unrequested generated CSV views are removed on rerun; keep hand edits under other filenames. Read `citation_source`: provenance-confirmed publisher exports remain native publisher artifacts; hand-imported citations remain `manual_import` unless evidence establishes their source. Neither audit nor rename upgrades citation provenance.
 
-## Offline preview (development build)
+## Offline preview
 
 ```text
 arp library update papers --preview
 arp library update papers --preview --metadata evidence.json --result-file reports/updates.json
 ```
 
-Preview never fetches metadata or papers and writes no audit or plan. Keep explicit reports and jobs outside the library. Read `summary.fetch_dois` as the distinct requests and `fetch_copies` as local copies affected. Distinguish `review` (identity), `unknown` (version evidence) and `verified` (current citation and a PDF hash match with `publisher_metadata` evidence). Use `--output staging` in place of `--preview` to stage changes. Ordinary updates and `--verify-only` may look up metadata online if `--metadata` is absent. Compare a saved plan with a [batch preview](corpus-mode.md#preview-a-batch-development-build) before applying changes.
+Preview never fetches metadata or papers and writes no audit or plan. Keep explicit reports and jobs outside the library. Read `summary.fetch_dois` as the distinct requests and `fetch_copies` as local copies affected. Distinguish `review` (identity), `unknown` (version evidence) and `verified` (current citation and a PDF hash match with `publisher_metadata` evidence). Use `--output staging` in place of `--preview` to stage changes. Ordinary updates and `--verify-only` may look up metadata online if `--metadata` is absent. Compare a saved plan with a [batch preview](corpus-mode.md#preview-a-batch) before applying changes.
 
 With `--library-plan`, review `library_plan.impact.details` for moves, changed hashes and occupied or reserved targets. `scope` identifies the current or prior output and `action_index` starts at zero. Check `directory_conflicts` for imports that would block a fresh delivery directory. Copying from a delivery into a separate library preserves its files. Preview does not apply the plan or certify that it will succeed.
 
@@ -56,7 +56,9 @@ Label registry evidence as `discovery_registry`; never present it as native cita
 
 Import copies and leaves incoming files intact. Organize moves verified pairs. Filenames use full supplied publication titles in Title Case while preserving acronyms, mixed case, and CJK, then venue abbreviation/year. Collisions and long paths receive deterministic digest suffixes. Cite bytes, BOM, encoding, and line endings are retained; only parsing uses UTF-8/UTF-8-SIG or GB18030.
 
-Review each `plan.json` action, source/target path, DOI, hash, citation-source evidence, and skipped-item diagnostic. Apply checks the plan digest, source hashes, destination hashes/collisions, and path boundaries before mutation; it keeps backups and an operation journal. Reapplying the same completed plan is idempotent. Interrupted prepared operations can resume. Rollback refuses changed outputs or corrupt backups instead of destroying later edits. Keep the plan and backups until verified. A per-library OS advisory lock refuses concurrent apply operations and releases automatically when the process exits. The atomic no-clobber write path requires filesystem hard-link support; unsupported filesystems fail with diagnostics.
+Run `arp library apply --plan <plan.json> --preview` to check the proposed changes. Append `--rollback` to preview a rollback in reverse order. Read `ready` even after exit 0. A false value blocks all operations. Inspect the conflicts and keep reports outside the inspected directories. The preview never authorizes a write.
+
+Review each `plan.json` action, source/target path, DOI, hash, citation-source evidence, and skipped-item diagnostic. Apply checks the plan digest, source hashes, destination hashes/collisions, and path boundaries before mutation; it keeps backups and an operation journal. Reapplying the same completed plan is idempotent. Interrupted prepared operations can resume. Rollback refuses changed outputs or corrupt backups instead of destroying later edits. Keep the plan and backups until verified. A per-library OS advisory lock refuses concurrent apply operations and releases automatically when the process exits. On POSIX filesystems without hard links, the copy fallback opens the target exclusively.
 
 Schemas: [library-plan](../schemas/library-plan.schema.json) and [library-audit](../schemas/library-audit.schema.json). These records are separate from frozen corpus/research manifests and never modify their hashes.
 

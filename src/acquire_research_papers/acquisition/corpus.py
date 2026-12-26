@@ -24,7 +24,7 @@ from acquire_research_papers.acquisition.manual_handoff import (
 )
 from acquire_research_papers.acquisition.outcomes import PAUSE_DOI, PAUSE_HOST, failure_outcome
 from acquire_research_papers.acquisition.retry import (
-    WORK_DIRECTORY, RetrySchedule, check_work_directory, earliest_retry, normalized_host,
+    WORK_DIRECTORY, RetrySchedule, check_work_directory, normalized_host, retry_deadlines,
 )
 from acquire_research_papers.acquisition.reuse import (
     REUSE_KEY, SOURCE_FILES, PriorDelivery, PriorPair, check_reuse_paths,
@@ -657,6 +657,13 @@ class AcquisitionRunResult:
     manual_page_path: Path | None = None
     reused_from_prior: int = 0
     next_retry_at: str | None = None
+    retry_deadlines: tuple[str, ...] = ()
+
+    def retry_summary(self) -> dict[str, Any]:
+        return {
+            **({"next_retry_at": self.next_retry_at} if self.next_retry_at else {}),
+            **({"retry_deadlines": list(self.retry_deadlines)} if self.retry_deadlines else {}),
+        }
 
 
 def _write_acquisition_outputs(
@@ -675,7 +682,7 @@ def _write_acquisition_outputs(
     binding_path = destination / "selection-binding.json"
     manual_rows = [row for row in rows if row["state"] == "manual_required"]
     retryable_rows = [row for row in rows if row["state"] == "retryable"]
-    next_retry_at = earliest_retry(retryable_rows)
+    next_retry_at, deadlines = retry_deadlines(retryable_rows)
     atomic_write_bytes(acquisition_path, _jsonl(rows))
 
     identity_fields = [
@@ -785,6 +792,7 @@ def _write_acquisition_outputs(
         not_retried=not_retried,
         reused_from_prior=reused,
         next_retry_at=next_retry_at,
+        retry_deadlines=deadlines,
         manual_page_path=manual_page_path,
     )
 

@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from acquire_research_papers.acquisition import retry
 from acquire_research_papers.artifacts import atomic_write_bytes
 
 # Commands that can run long and need no terminal input.
@@ -312,6 +313,53 @@ def _progress(root: Path) -> list[str]:
     return lines[::-1]
 
 
+def _progress_retries(lines: list[str]) -> Iterator[Any]:
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (isinstance(event, dict) and event.get("event") == "paper_finished"
+                and event.get("state") == "retryable" and "retry_at" in event):
+            yield event["retry_at"]
+
+
+def _result_retries(result: dict[str, Any]) -> Iterator[Any]:
+    if "next_retry_at" in result:
+        yield result["next_retry_at"]
+    deadlines = result.get("retry_deadlines")
+    if isinstance(deadlines, list):
+        yield from deadlines
+    # Selection reports key items by ID. List fetches and previews use arrays.
+    items = result.get("items")
+    if isinstance(items, (dict, list)):
+        for item in items.values() if isinstance(items, dict) else items:
+            if isinstance(item, dict) and "retry_at" in item:
+                yield item["retry_at"]
+
+
+def _retry_summary(values: Iterator[Any]) -> dict[str, Any]:
+    """Summarize the recorded deadlines without following paths in the result."""
+    now = retry.utc_now()
+    due = upcoming = None
+    for value in values:
+        try:
+            deadline = retry.retry_timestamp(value)
+        except ValueError:
+            continue
+        if deadline <= now:
+            if due is None or deadline > due:
+                due = deadline
+        elif upcoming is None or deadline < upcoming:
+            upcoming = deadline
+    # Some papers can be ready while other publishers still ask us to wait.
+    target = upcoming or due
+    if target is None:
+        return {}
+    return {"next_retry_at": target.isoformat(), "retry_due": due is not None,
+            "retry_in_seconds": max(0, math.ceil((target - now).total_seconds()))}
+
+
 def _report(root: Path, job: dict[str, Any], alive: Callable[[int], bool]) -> dict[str, Any]:
     base = {"job": str(root), "command": job.get("command_name", job["command"][0]),
             "pid": job["pid"], "started_at": job.get("started_at")}
@@ -369,7 +417,11 @@ def status(
         report = _report(root, job, alive)
         remaining = deadline - monotonic()
         if report["status"] != "running" or remaining <= 0:
-            return {**report, "progress": _progress(root)}
+            progress = _progress(root)
+            result = report.get("result")
+            deadlines = (_result_retries(result) if isinstance(result, dict)
+                         else _progress_retries(progress))
+            return {**report, "progress": progress, **_retry_summary(deadlines)}
         sleeper(min(1.0, remaining))
 
 
@@ -394,7 +446,8 @@ def list_jobs(index: Path, *, alive: Callable[[int], bool] = pid_alive) -> dict[
         jobs.append({"job": report["job"], "command": report["command"],
                      "status": report["status"], "started_at": report["started_at"],
                      "finished_at": report.get("finished_at"), "exit_code": report.get("exit_code"),
-                     "result_status": result.get("status") if isinstance(result, dict) else None})
+                     "result_status": result.get("status"),
+                     **_retry_summary(_result_retries(result))})
     return {"status": "complete", "jobs": jobs,
             "running": sum(job["status"] == "running" for job in jobs)}
 

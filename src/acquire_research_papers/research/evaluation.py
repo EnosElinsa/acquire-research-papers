@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -72,6 +73,77 @@ class ResearchLabels:
                 "judged_fraction": _rate(judged, len(ids)), "precision": _rate(hits, judged),
                 "recall": _rate(hits, len(self.positives))}
 
+    def measure_providers(
+        self, record: dict[str, Any], ranked: set[str], queries: list[dict[str, Any]] | None,
+    ) -> list[dict[str, Any]]:
+        """Score in-scope hits from live requests, before and after the shared cutoff."""
+        entries = record["provider_activity"]
+        error = "invalid research provider activity"
+        if not isinstance(entries, list):
+            raise ValueError(error)
+        seen: set[tuple[str, str]] = set()
+        observed: dict[str, set[str]] = {"keyword": set(), "graph": set()}
+        rows = []
+        truncated = "candidate_limit_reached" in record["signals"]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError(error)
+            kind, provider = entry.get("kind"), entry.get("provider")
+            if (kind not in ("keyword", "graph") or not isinstance(provider, str)
+                    or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", provider)
+                    or (kind, provider) in seen):
+                raise ValueError(error)
+            seen.add((kind, provider))
+            if not all(type(entry.get(k)) is int and entry[k] >= 0
+                       for k in ("attempted", "reused", "failed")):
+                raise ValueError(error)
+            attempted, reused, failed = entry["attempted"], entry["reused"], entry["failed"]
+            if failed > attempted or not (attempted or reused):
+                raise ValueError(error)
+            ids = entry.get("candidate_ids")
+            if (not isinstance(ids, list) or (ids and not attempted)
+                    or not all(isinstance(k, str) and re.fullmatch("[0-9a-f]{24}", k) for k in ids)):
+                raise ValueError(error)
+            hits = set(ids)
+            retained = hits & ranked
+            if len(ids) != len(hits) or (not truncated and retained != hits):
+                raise ValueError(error)
+            observed[kind].update(hits)
+            status = ("reused" if not attempted else "complete" if not failed else
+                      "failed" if failed == attempted and not hits else "partial")
+            measured = status in {"complete", "partial"}
+            rows.append({
+                "kind": kind, "provider": provider, "status": status,
+                "attempted": attempted, "reused": reused, "failed": failed,
+                "returned": len(hits) if measured else None,
+                "ranked": len(retained) if measured else None,
+                "dropped_by_limit": len(hits) - len(retained) if measured else None,
+                "evaluation": self.metrics(hits) if measured else None,
+                "ranked_evaluation": self.metrics(retained) if measured else None,
+            })
+        if queries is not None:
+            keyword = [row for row in rows if row["kind"] == "keyword"]
+            for field in ("attempted", "reused", "failed"):
+                if sum(row[field] for row in keyword) != sum(q[field] for q in queries):
+                    raise ValueError(error)
+            # The union may overlap across queries. It must include every first
+            # hit, and cannot exceed the sum of distinct returns per query.
+            if not (sum(q["new"] or 0 for q in queries) <= len(observed["keyword"])
+                    <= sum(q["returned"] or 0 for q in queries)):
+                raise ValueError(error)
+            for query in record["query_activity"]:
+                if not observed["keyword"].issuperset(query.get("ranked_new_ids", [])):
+                    raise ValueError(error)
+        if "follow_up" in record:
+            if not isinstance(record["follow_up"], dict):
+                raise ValueError(error)
+            for field in ("attempted", "reused"):
+                if sum(row[field] for row in rows) != record["follow_up"].get(field + "_requests"):
+                    raise ValueError(error)
+        elif not ranked.issubset(observed["keyword"] | observed["graph"]):
+            raise ValueError(error)
+        return rows
+
     def measure(self, snapshot: Snapshot, index: int) -> dict[str, Any]:
         brief = snapshot.manifest["brief"]
         if (brief["question_type"] != self.question_type
@@ -93,7 +165,7 @@ class ResearchLabels:
         # A merged record can have several sources. Measure each subset against
         # the same labels and never sum source rows to obtain a run total.
         groups = snapshot.source_groups()
-        result = {"run": index, **ranking(set(papers)), "sources": [
+        result = {"run": index, **ranking(set(papers)), "providers": snapshot.providers, "sources": [
             {"source": source, **ranking(groups[source])}
             for source in sorted(groups, key=lambda name: name or "")
         ]}

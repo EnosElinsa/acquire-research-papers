@@ -12,9 +12,9 @@ arp config ieee doctor --profile my-institution --reference https://ieeexplore.i
 
 `download_verified: true` 表示 PDF 和原生 BibTeX 已通过校验。只有 `institutional_entitlement_verified: true` 才能确认检查时机构有权访问这一篇论文。若论文可公开下载、下载依赖已有会话或当前网络，或访问途径不明，机构订阅权限仍待确认。
 
-v0.19.0 已支持这条命令。**开发版**还会核对返回的 IEEE 文档编号是否与指定网址一致。如果传入 DOI，原生引文中必须包含相同的 DOI，检查才能通过。
+命令会核对返回的 IEEE 文档编号是否与指定网址一致。如果传入 DOI，原生引文中必须包含相同的 DOI，检查才能通过。
 
-使用开发版时，即使下载成功也要查看 `next_actions`。失败时可结合 `phase` 和 `diagnostics` 判断下一步操作。遇到 `citation-request-timeout` 可稍后重试，遇到 `artifact-validation` 则应核对论文链接或 DOI 及官方文件。档案会保存最近一次检查的摘要和时间，处理建议只在当次命令输出中显示。
+即使下载成功也要查看 `next_actions`。失败时可结合 `phase` 和 `diagnostics` 判断下一步操作。遇到 `citation-request-timeout` 可稍后重试，遇到 `artifact-validation` 则应核对论文链接或 DOI 及官方文件。档案会保存最近一次检查的摘要和时间，处理建议只在当次命令输出中显示。
 
 ## CARSI 登录的执行过程
 

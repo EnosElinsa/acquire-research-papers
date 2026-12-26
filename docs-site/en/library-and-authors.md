@@ -21,9 +21,24 @@ Audits distinguish journal issues from article numbers and compare page ranges a
 
 Keep the plan and `.arp-backups` together with the library. Apply checks all sources and destinations before changing files. Rollback checks the entire plan first and refuses to overwrite later edits or restore damaged backups. Resolve the reported conflict before retrying. On POSIX, new backup and restored copies use owner-only permissions. Review permissions before sharing the result.
 
+## Preview an apply or rollback {#preview-plan}
+
+Use the first command before applying a plan. Use the second after applying it to see what a rollback would restore or remove.
+
+```text
+arp library apply --plan staging/plan.json --preview
+arp library apply --plan staging/plan.json --rollback --preview
+```
+
+Read `ready` before proceeding. A completed preview exits with code 0 even if `ready` is false. A conflict blocks the whole batch. Check `items[].diagnostic` for the reason. A damaged plan or an active writer can prevent the preview itself and produce exit code 64.
+
+`items` lists operations in execution order, reversed for rollback. `index` is the original zero-based position. Review `changes` for each item. A copied file normally needs `remove_target` on rollback. A moved file can also need `restore_source`. A replacement can require `restore_target` from backup. `resume` marks interrupted work and `unchanged` means no action is needed. An empty change list can also mean that only the journal needs updating.
+
+A preview creates no library, backup or journal. Keep `--result-file` and `--background` outside the source, target and staging directories. Remove `--preview` only when you intend to make the changes. The command rechecks the plan and files at execution time.
+
 ## Estimate updates offline {#preview-library}
 
-**Development build only.** Preview the library before deciding which files to stage. The first command uses only local files. The second also reads DOI-keyed evidence you supply.
+Preview the library before deciding which files to stage. The first command uses only local files. The second also reads DOI-keyed evidence you supply.
 
 ```text
 arp library update papers --preview
@@ -36,7 +51,7 @@ Preview writes no audit, staging files or plan. Keep explicit result files and j
 
 ## Check which deliveries a plan would change {#plan-impact}
 
-**Development build only.** Before applying a saved plan, compare it with the current delivery and optionally a previous one. This example checks both.
+Before applying a saved plan, compare it with the current delivery and optionally a previous one. This example checks both.
 
 ```text
 arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json --library-plan staging/plan.json

@@ -90,13 +90,13 @@ arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.j
 
 新一轮扩展会记录上轮 brief、候选文件和可用的检索文件哈希。0.18.0 生成的扩展只记录 brief 和候选文件哈希，报告标记 `lineage: brief_and_candidates_only`。这时，若不同轮次的两份文件内容完全相同，需要自行确认顺序。比较结果不会继承评审决定。
 
-### 哪些查询持续带来新论文（开发版，尚未发布）
+### 哪些查询持续带来新论文
 
 在同一份比较结果中查看 `query_trends.queries`。每条查询按原文分别统计。例如，`measured_rounds` 为 3、`rounds_with_new` 为 2，表示有实测数据的三轮中有两轮带来了新论文。展开 `rounds` 核对检索深度、失败和复用的请求数。轮次按命令行顺序从 1 开始。
 
 发现阶段在 `search-saturation.json` 中记录 `query_activity`。每轮在排名截断前去重，论文计入本轮最先发现它的查询的 `new`。一篇论文退出后重新出现，跨轮相加时可能被重复统计。正常的空结果计为零。汇总只计入完整成功的 `complete` 和部分成功的 `partial` 轮次，解读时要考虑缺失来源。失败的 `failed`、全部复用的 `reused` 和没有可用来源的 `unavailable` 都不能证明已搜尽。`measured_rounds` 为零表示尚无实测数据。缺少记录的旧快照列在 `unmeasured_runs`。
 
-### 新发现的论文有多少最终入选（开发版，尚未发布）
+### 新发现的论文有多少最终入选
 
 加上 `--include-review` 后，命令会核验每轮的本地评审记录并汇总结果。报告不包含评审人和评审理由。
 
@@ -111,7 +111,7 @@ arp compare research --run run-1 --run run-2 --include-review --result-file impa
 
 请将评审输入保存在独立文件中。续审时会用已有哈希核验评审记录、研究问题和候选快照。选集冻结后，重复提交相同决定不会改写文件。冻结文件缺失或不一致时，请恢复整套快照，或在新运行中重新评审。写入报错时程序会尝试恢复上次评审。断电或存储持续故障仍需依靠备份。
 
-### 检索是否找到了更多相关论文（开发版，尚未发布） {#evaluate-searches}
+### 检索是否找到了更多相关论文 {#evaluate-searches}
 
 为同一个问题准备一份固定的独立标注，`question_type` 和 `research_question` 必须与快照完全一致。记得加入每轮都漏掉的已知相关论文。只用自己选中的论文做标注，可能高估精确率和召回率。用 UTF-8 保存为 `labels.json`，与运行目录和输出文件分开。以下示例使用四条合成标注。
 
@@ -153,7 +153,15 @@ arp compare research --run run-1 --run run-2 --labels labels.json --result-file 
 
 [三组合成回归样例](https://github.com/EnosElinsa/acquire-research-papers/blob/main/tests/integration/test_research_quality_cases.py)覆盖固定排名上限时相关论文被挤出、重试找回相关论文，以及调整 `max_candidates` 后的排名变化。森林测绘样例还检查了同分和重复 DOI。若标注中有相关论文，但排名为空，召回率为零，精确率无定义。指标只适用于所给标注集，不能外推到全部文献。
 
-开发版遇到异常检索或引文结果时，会保留同批有效记录，扩展时重试受影响的请求。空快照或被截断的快照不会阻止重试。若怀疑旧版曾将错误记为成功，请去掉 `--extend`，换新目录重新检索。
+遇到异常检索或引文结果时，会保留同批有效记录，扩展时重试受影响的请求。空快照或被截断的快照不会阻止重试。若怀疑旧版曾将错误记为成功，请去掉 `--extend`，换新目录重新检索。
+
+### 比较各检索来源 {#provider-results}
+
+用[独立标注对照检索结果](#evaluate-searches)。`evaluation.runs[].providers` 按来源和检索方式（关键词 `keyword` 或引文图 `graph`）分组。`returned` 统计该来源本轮实际找到、通过范围筛选并去重的候选数。`ranked` 统计其中进入合并排名的数量。两者之差为 `dropped_by_limit`。
+
+对照截断前的 `evaluation` 和保留结果的 `ranked_evaluation`，可以判断排名上限是否挤掉了相关论文。两组召回率都以标注集中全部相关论文为分母。比如，标注集中共 4 篇相关论文，某来源找到 3 篇，合并排名后保留 2 篇，召回率就从 0.75 降至 0.50。
+
+同一论文可分别计入多个实际命中的来源，各组数量不能直接相加。仅继承旧元数据不会计入本轮命中。比较前请核对实际请求数 `attempted`、复用数 `reused` 和失败数 `failed`。`partial` 只衡量可用部分。全部复用或全部失败且无有效结果时没有实测分数。旧快照缺少来源活动记录时显示 `providers: null`。引文图检索可能共用种子，结果也受先前关键词检索影响。
 
 ## 参考
 

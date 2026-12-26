@@ -21,7 +21,7 @@
 
 新 Research 运行标记 `output_version: 2`。没有该字段的旧运行继续使用旧报告布局，不重写冻结字节或哈希。新布局将 research manifest 和 nearest-work matrix 合并为可选 `papers.csv`；证据位置、claim 状态及适用的有界 gap 结论合并到 `report.md`，检索溯源保留在 `research-plan.json`。不带 CSV 导出选项重新运行时，只清除已知生成文件；待办解决后清除对应队列。不要用这些生成文件名保存手工编辑内容。
 
-## 选择输出路径与恢复检索（开发版，尚未发布）
+## 选择输出路径与恢复检索
 
 请为 `--output` 和 `--result-file` 分别指定路径，避开输入、配置、冻结论文列表和运行记录。`evidence validate` 间接引用的 PDF 和 Markdown 也受保护。`parse` 的报告应放在解析缓存之外。保存 `run status` 结果时，请避开旧版运行目录和已记录的输入输出文件。检测到结果路径冲突时，命令会在写入前终止，错误信息也不会写到冲突文件中。
 

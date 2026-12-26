@@ -2,7 +2,11 @@
 
 All notable changes to this project are recorded here, newest first. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0 a minor release can change behavior, so read its entry before updating. Every release is published with its wheel, skill ZIP, and `SHA256SUMS` on the [releases page](https://github.com/EnosElinsa/acquire-research-papers/releases).
 
-## Unreleased
+## 0.20.0 — 2026-12-27
+
+- Preview a library plan or its rollback with `library apply --preview`. Check all file changes, interrupted operations and conflicts before writing anything.
+- See which batch retries are due and how long until the next deadline with `job status` and `job list`. Keep all recorded retry times for corpus and research jobs.
+- Compare keyword and citation providers against independent labels before and after the ranking cutoff. Older snapshots without provider measurements remain readable.
 
 - Remember HTTP 429 `Retry-After` deadlines across batch reruns in the same output. Report UTC retry times in ledgers, queues and offline previews. A resolver pause covers DOI lookups across publishers while direct links remain available.
 - Check how a saved library plan would affect the current and prior deliveries. Report moves, replacements, occupied or reserved targets and files that would block a fresh output, independently of DOI matches.
@@ -28,7 +32,7 @@ All notable changes to this project are recorded here, newest first. Versions fo
 - Check corpus checkpoints before reuse, protect reviews from rediscovery and share a writer lock across discovery and review. Retry incomplete venue pages and ignore DOI enrichment results from outside the requested batch.
 - Keep papers without DOIs separate by official URL even when their bibliographic metadata matches. Existing registries gain URL keys automatically. Previously overwritten files need to be fetched again.
 - Protect input files, download ledgers and job records from conflicting `--result-file` paths. Report jobs that started despite a metadata write failure and count committed ledger rows on interruption.
-- Stop public release smoke tests after three failed runtime launches so a download failure cannot masquerade as publisher failures.
+- Stop public release smoke tests after three failed runtime launches so a download failure cannot masquerade as publisher failures. Skip the automatic fetch retry when the requested wait exceeds 30 seconds.
 - Validate direct-host settings offline. Report proxy and TLS setup errors without printing their values. Reuse the TLS context within each CLI command and classify DOI 401 and 403 responses as access restrictions.
 
 ## 0.19.0 — 2026-12-26

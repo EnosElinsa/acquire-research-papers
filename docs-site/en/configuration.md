@@ -49,7 +49,7 @@ direct_hosts = ["api.crossref.org"]
 
 Run `arp config init` before adding a network section to a new configuration. Keep the existing `[credentials]` section.
 
-In the development build, offline `doctor` reports the source of the route settings and `direct_host_count` without listing hosts. `network.status: checked` means the list parsed successfully. Only a remote check constructs the diagnostic client and tests the connection. A local proxy or TLS configuration error can prevent the request (`remote.checked: false`). Check your proxy address and certificate paths before retrying.
+Offline `doctor` reports the source of the route settings and `direct_host_count` without listing hosts. `network.status: checked` means the list parsed successfully. Only a remote check constructs the diagnostic client and tests the connection. A local proxy or TLS configuration error can prevent the request (`remote.checked: false`). Check your proxy address and certificate paths before retrying.
 
 ## Named institution profiles
 

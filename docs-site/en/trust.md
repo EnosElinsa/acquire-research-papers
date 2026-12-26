@@ -25,7 +25,7 @@ The repository has regression tests for its contracts and has completed real mul
 - Large authenticated batches run conservatively and may be slow.
 - Existing-folder library operations require an explicit reviewed hash-bound plan; unknown PDF/citation identity remains a manual review item.
 - The internal generic publisher adapter is not a public plug-in system yet.
-- The [development evaluation command](research.md#evaluate-searches) measures performance on the supplied labels. No cross-domain labeled benchmark currently supports a general precision/recall claim.
+- The [evaluation command](research.md#evaluate-searches) measures performance on the supplied labels. No cross-domain labeled benchmark currently supports a general precision/recall claim.
 
 ## Responsible use
 

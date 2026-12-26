@@ -31,7 +31,7 @@ def check_work_directory(output: Path) -> None:
             raise ValueError(f"invalid acquisition path for {path.name}")
 
 
-def _timestamp(value: Any) -> datetime:
+def retry_timestamp(value: Any) -> datetime:
     if not isinstance(value, str) or not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)", value,
     ):
@@ -39,9 +39,17 @@ def _timestamp(value: Any) -> datetime:
     return datetime.fromisoformat(value)
 
 
+def retry_deadlines(rows: Iterable[Mapping[str, Any]]) -> tuple[str | None, tuple[str, ...]]:
+    """Compact job summaries retain all distinct deadlines without paper identities."""
+    times = {retry_timestamp(row["retry_at"]) for row in rows if "retry_at" in row}
+    now = utc_now()
+    ordered = sorted(times)
+    return next((t.isoformat() for t in ordered if t > now), None), tuple(t.isoformat() for t in ordered)
+
+
 def earliest_retry(rows: Iterable[Mapping[str, Any]]) -> str | None:
     now = utc_now()
-    deadlines = (_timestamp(row["retry_at"]) for row in rows if "retry_at" in row)
+    deadlines = (retry_timestamp(row["retry_at"]) for row in rows if "retry_at" in row)
     first = min((t for t in deadlines if t > now), default=None)
     return first.isoformat() if first else None
 
@@ -77,7 +85,7 @@ class RetrySchedule:
             for host, value in data["hosts"].items():
                 if not _valid_host(host):
                     raise ValueError
-                instant = _timestamp(value)
+                instant = retry_timestamp(value)
                 if instant > now:
                     self.hosts[host] = instant.isoformat()
         except FileNotFoundError:
@@ -90,7 +98,7 @@ class RetrySchedule:
         publisher = self.hosts.get(host)
         resolver = self.hosts.get("doi.org") if uses_doi else None
         if publisher and resolver:
-            return max(publisher, resolver, key=_timestamp)
+            return max(publisher, resolver, key=retry_timestamp)
         return publisher or resolver
 
     def record(self, host: str, delay: Any) -> str | None:
@@ -103,7 +111,7 @@ class RetrySchedule:
             return None
         with self._lock:
             if host in self.hosts:
-                deadline = max(deadline, _timestamp(self.hosts[host]))
+                deadline = max(deadline, retry_timestamp(self.hosts[host]))
             self.hosts[host] = deadline.isoformat()
             data = {"schema_version": 1, "hosts": self.hosts}
             try:

@@ -27,7 +27,7 @@ A list download checks local delivery records before contacting a host. The PDF,
 
 ## Reuse papers in a new frozen selection {#reuse-delivery}
 
-**Development build only.** The two reuse options are unavailable in v0.19.0. If the selection is unchanged, rerun the original command in its existing directory.
+If the selection is unchanged, rerun the original command in its existing directory.
 
 After a second review, keep the first delivery and its frozen selection together. Supply both options and choose a separate output directory. Neither delivery directory may contain the other.
 
@@ -43,7 +43,7 @@ If the first run was interrupted, resume it first. If a retained PDF lacks a rea
 
 ## Preview a batch offline {#preview-acquisition}
 
-**Development build only.** Add `--preview` to `acquire corpus` or `acquire selection` to check a new delivery or a rerun. The command reads the selection and checks any existing output without starting a browser, contacting a publisher, creating the output or changing its ledger.
+Add `--preview` to `acquire corpus` or `acquire selection` to check a new delivery or a rerun. The command reads the selection and checks any existing output without starting a browser, contacting a publisher, creating the output or changing its ledger.
 
 ```text
 arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json
@@ -75,7 +75,7 @@ A timed-out IEEE PDF or citation request and an unexpected browser failure are r
 
 A command that runs longer than your agent's command timeout can run in its own process with `--background <job-dir>`; `arp job status` reports its progress and final result, with the result's status, error code, and message repeated at the top, and `arp job list` lists all jobs. Any command also writes its JSON result to a file with `--result-file <path>`.
 
-### Development build (unreleased)
+### Separate reports and verified downloads
 
 For a result file, use a separate name such as `out/result.json`. Keep it outside corpus and research run directories, separate from inputs, configuration, delivered artifacts, download ledgers and job files. Use the full `--background` option once. If `started` includes `metadata_written: false`, the process is running. Check its directory for progress, output and exit records. Starting it again can duplicate work.
 
@@ -83,7 +83,7 @@ The registry uses the DOI when available. Otherwise, distinct official URLs keep
 
 ## When to retry after HTTP 429 {#retry-after}
 
-**Development build only.** For `fetch --input-file` and `acquire corpus`, `selection` or `research`, a positive `Retry-After` delay or future HTTP date sets a deadline. The batch saves only hostnames and UTC times in `.arp-acquisition/retry-after.json` inside the delivery directory. Research runs use their `acquisition` subdirectory. Keep this file with the output. Separate outputs have independent schedules.
+For `fetch --input-file` and `acquire corpus`, `selection` or `research`, a positive `Retry-After` delay or future HTTP date sets a deadline. The batch saves only hostnames and UTC times in `.arp-acquisition/retry-after.json` inside the delivery directory. Research runs use their `acquisition` subdirectory. Keep this file with the output. Separate outputs have independent schedules.
 
 A rerun checks the deadlines at startup. A pause at doi.org covers DOI lookups across publishers. A direct publisher URL does not need that resolver. If both services have a deadline, the DOI must wait for the later one. Verified local files, copies from earlier deliveries and other available hosts can still proceed. `--retry-manual` reconsiders access refusals and respects active limits.
 
@@ -94,6 +94,17 @@ arp acquire corpus --preview --selection review-2/selection-manifest.json --outp
 Read `counts.wait` when present. Each waiting item gives `reason` = `retry_after` and `retry_at`. A batch reports `next_retry_at` for the earliest upcoming retry among its items. The ledger and `retryable-downloads.csv` retain per-paper times. For example, with `retry_at` set to `2027-01-01T09:10:00+00:00`, rerun the original command at or after 09:10 UTC. Check later deadlines separately.
 
 The command exits without scheduling a new job. A 429 with no usable delay pauses the host for the remainder of the current batch only. If the saved schedule is unreadable, check or restore it before rerunning. Keep reports, jobs and tracked runs outside `.arp-acquisition`.
+
+## Check a job's retry countdown {#job-retries}
+
+```text
+arp job status --job jobs/batch
+arp job list
+```
+
+The summary recalculates `retry_in_seconds` at each check. `retry_due` means at least one recorded deadline has passed. For example, if two hosts ask you to wait until 09:10 and 09:20 UTC, a check at 09:12 shows `retry_due: true`, `next_retry_at` at 09:20 and 480 seconds remaining for the second host. Once all known times have passed, the countdown is zero and the last deadline remains visible.
+
+Finished jobs use the saved result. Corpus and research summaries include `retry_deadlines` for the distinct times. Older results may only have the earliest one. While a list is running, `job status` can estimate the wait from recent progress. `job list` uses final results only. These are snapshots of that job. Check the current delivery with `--preview` before a rerun when other jobs may have changed it.
 
 ## A list of DOIs
 
