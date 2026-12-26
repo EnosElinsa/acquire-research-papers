@@ -84,7 +84,7 @@ def _abstract(soup: BeautifulSoup) -> str:
     if labelled is not None:
         return labelled.get_text(" ", strip=True)
     # 2026 layout: <div class="article__abstract"><p class="eyebrow">Abstract</p><p>…</p></div>
-    current = soup.select_one("div.article__abstract")
+    current = soup.select_one("div.article__abstract, section.article__abstract")
     if current is not None:
         paragraphs = [node.get_text(" ", strip=True) for node in current.find_all("p")
                       if "eyebrow" not in (node.get("class") or ())]
@@ -104,6 +104,13 @@ def _keywords(soup: BeautifulSoup) -> tuple[str, ...]:
     if len(metadata) == 1:
         return _split_values(metadata[0])
     current = soup.select("div.article__keywords li")  # 2026 layout
+    if not current:
+        for heading in soup.select("aside.article__facts h2"):
+            if heading.get_text(strip=True).casefold() == "keywords":
+                listing = heading.find_next_sibling()
+                if listing is not None and listing.name == "ul":
+                    current = listing.select("li")
+                break
     if current:
         return tuple(text for node in current if (text := node.get_text(" ", strip=True)))
     return tuple(
@@ -189,14 +196,16 @@ class IjcaiDiscoveryProvider:
         recognized = 0
         track = ""
         expected_path = re.compile(rf"^/proceedings/{year}/\d+/?$")
-        for node in soup.find_all(["h1", "h2", "h3", "h4", "div"]):
+        for node in soup.find_all(["h1", "h2", "h3", "h4", "div", "li"]):
             if node.name in {"h1", "h2", "h3", "h4"}:
                 heading = node.get_text(" ", strip=True)
                 parent_classes = {
                     str(value).casefold()
                     for value in ((node.parent.get("class") or ()) if node.parent else ())
                 }
-                if "section_title" in parent_classes or "track" in heading.casefold():
+                if ("section_title" in parent_classes
+                        or (node.name == "h2" and "section" in parent_classes)
+                        or ("subsection" not in parent_classes and re.search(r"\btrack\b", heading, re.I))):
                     track = heading
                 continue
             classes = {str(value).casefold() for value in (node.get("class") or ())}

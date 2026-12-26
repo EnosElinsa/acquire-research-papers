@@ -2,7 +2,12 @@
 
 All notable changes to this project are recorded here, newest first. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0 a minor release can change behavior, so read its entry before updating. Every release is published with its wheel, skill ZIP, and `SHA256SUMS` on the [releases page](https://github.com/EnosElinsa/acquire-research-papers/releases).
 
-## 0.17.1 — 2026-12-26
+## 0.17.2 — 2026-12-26
+
+The v0.17.1 tag was a validation build only. This release includes all changes since 0.17.0.
+
+- Restore IJCAI main-track discovery on the redesigned proceedings site. Parse list rows, stop at the next section even without a track label, and read abstracts and keywords from the new detail layout.
+- Official archive indexes now distinguish HTTP 401/403 access refusals from changes in HTML structure. Access restrictions still prevent automatic downloads.
 
 - Fixed paper identity across discovery, selection and list downloads. URL paths and query values retain case, so distinct OpenReview IDs no longer collapse into one record. DOI matching remains case-insensitive. Use `--fresh` for candidate lists from earlier versions that may have lost records. Newly frozen URL-only selections can have different IDs. Keep existing frozen files with their original runs.
 - Candidate searches now retain completed venue/year coverage on resume. When a source returns a mix of successful and failed keyword queries, only failed queries repeat. Duplicate queries are skipped.

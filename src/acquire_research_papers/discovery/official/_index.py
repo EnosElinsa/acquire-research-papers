@@ -79,6 +79,8 @@ def _failure_code(error: BaseException) -> str:
         return "rate_limited"
     if isinstance(error, NetworkTransient):
         return "network_transient"
+    if isinstance(error, HttpStatusError) and error.status_code in {401, 403}:
+        return "access_required"
     if isinstance(error, HttpStatusError) and error.status_code >= 500:
         return "network_transient"
     return "page_contract_changed"

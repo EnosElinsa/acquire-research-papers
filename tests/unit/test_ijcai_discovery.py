@@ -334,3 +334,37 @@ def test_ijcai_provider_parses_the_2026_index_and_detail_layout(fixture_server) 
                                   "Machine Learning: Large language models")
     assert (batch.coverage[0].state, batch.coverage[0].records_recognized) == ("complete", 1)
     assert batch.diagnostics == ()
+
+
+def test_list_layout_stops_at_next_section_even_without_track_in_heading(fixture_server):
+    fixture_server.serve_text("/proceedings/2025/", """
+        <section class="section"><h2>Main Track</h2>
+          <div class="subsection"><h3>Tracking systems</h3>
+            <ul><li class="paper_wrapper paper-row">
+              <a class="title" href="/proceedings/2025/12">Large Language Models for Evolutionary Optimization</a>
+              <a href="/proceedings/2025/12">Details</a>
+            </li></ul>
+          </div>
+        </section>
+        <section class="section"><h2>AI and Arts</h2>
+          <ul><li class="paper_wrapper"><a href="/proceedings/2025/13">Outside</a></li></ul>
+        </section>""")
+    detail = (FIXTURES / "paper-2026.html").read_text(encoding="utf-8").split(
+        '<div class="article__abstract">')[0]
+    fixture_server.serve_text("/proceedings/2025/12", detail + """
+        <section class="article__abstract"><h2>Abstract</h2><p>New abstract.</p></section>
+        <aside class="article__facts"><h2>Keywords</h2><ul><li>Planning</li></ul>
+          <h2>Links</h2><ul><li>Download</li></ul></aside></div></div></body></html>""")
+    batch = provider(fixture_server).discover(request())
+    assert batch.coverage[0].records_recognized == 1
+    assert not batch.diagnostics
+    (record,) = batch.candidates
+    assert record.abstract == "New abstract."
+    assert record.keywords == ("Planning",)
+
+
+def test_index_access_refusal_is_distinct_from_page_drift():
+    from acquire_research_papers.discovery.official._index import _failure_code
+    from acquire_research_papers.http import HttpStatusError
+
+    assert _failure_code(HttpStatusError(403, "https://openaccess.thecvf.com")) == "access_required"
