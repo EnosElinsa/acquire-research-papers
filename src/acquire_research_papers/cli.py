@@ -106,7 +106,7 @@ from acquire_research_papers.mineru import (
 )
 from acquire_research_papers.models import DOI_HOSTS, PaperStatus, doi_reference, normalize_doi
 from acquire_research_papers.network import NetworkConfigurationError, network_session
-from acquire_research_papers.paths import AppPaths, ensure_outside_repository
+from acquire_research_papers.paths import AppPaths, ensure_outside_repository, inside_directories
 from acquire_research_papers.registry import Registry
 from acquire_research_papers.research.evidence_workflow import ResearchEvidenceWorkflow
 from acquire_research_papers.research.fulltext import ResearchFullTextWorkflow
@@ -126,26 +126,6 @@ from acquire_research_papers.specs import (
 )
 
 
-def _inside_research_run(target: Path, roots: Sequence[Path]) -> bool:
-    # Resolve links first. Existing ancestors may also alias a run via a
-    # case-insensitive or Unicode-normalizing filesystem.
-    resolved = {root.resolve() for root in roots}
-    if any(target.is_relative_to(root) for root in resolved):
-        return True
-    identities = set()
-    for root in resolved:
-        if root.is_dir():
-            info = root.stat()
-            if info.st_ino:
-                identities.add((info.st_dev, info.st_ino))
-    for parent in target.parents:
-        if parent.is_dir():
-            info = parent.stat()
-            if (info.st_dev, info.st_ino) in identities:
-                return True
-    return False
-
-
 def _check_result_file(
     args: argparse.Namespace, target: Path, application: Application | None = None,
 ) -> None:
@@ -157,7 +137,8 @@ def _check_result_file(
         if path.resolve() == target or (path.is_file() and target.is_file() and path.samefile(target)):
             raise ValueError(f"--result-file must not replace {label}")
 
-    for name in ("env_file", "input_file", "pdf", "bibtex", "selection", "spec", "brief",
+    for name in ("env_file", "input_file", "pdf", "bibtex", "selection", "reuse_selection",
+                 "spec", "brief",
                  "decisions", "records", "metadata", "chapters", "plan", "plan_option", "output",
                  "left", "right", "expected", "parse_result", "input", "contract", "labels"):
         value = getattr(args, name, None)
@@ -176,7 +157,7 @@ def _check_result_file(
             if context.path.exists():
                 for tracked in context.tracked_paths():
                     protect(tracked, "a tracked run file")
-            elif _inside_research_run(target, [run]):
+            elif inside_directories(target, [run]):
                 raise ValueError("--result-file must stay outside the legacy run directory")
         if args.command == "selection":
             for name in ("selection-manifest.json", "selected-papers.jsonl"):
@@ -184,7 +165,7 @@ def _check_result_file(
     paths = application.paths if application is not None else AppPaths.default()
     if args.command == "parse":
         cache = getattr(getattr(application, "mineru_cache", None), "root", paths.cache)
-        if _inside_research_run(target, [cache]):
+        if inside_directories(target, [cache]):
             raise ValueError("--result-file must stay outside the parser cache")
     if args.command == "evidence" and args.evidence_mode == "validate":
         from acquire_research_papers.capability_cli import evidence_inputs
@@ -196,8 +177,9 @@ def _check_result_file(
             documents = ()
         for document in documents:
             protect(document, "a parsed document")
-    selection = getattr(args, "selection", None)
-    if isinstance(selection, Path):
+    for selection in (getattr(args, "selection", None), getattr(args, "reuse_selection", None)):
+        if not isinstance(selection, Path):
+            continue
         parent = selection.resolve().parent
         protect(parent / "selected-papers.jsonl", "the frozen selection")
         try:
@@ -222,6 +204,8 @@ def _check_result_file(
 
     mode = getattr(args, f"{args.command}_mode", None)
     roots: list[Path] = []
+    if getattr(args, "reuse_from", None) is not None:
+        roots = [args.reuse_from]
     if args.command == "compare":
         roots = args.runs
     elif mode == "research":
@@ -237,11 +221,20 @@ def _check_result_file(
                      "acquisition-manifest.jsonl", "manual-download.csv", "manual-download.html",
                      "retryable-downloads.csv", "paper-manifest.csv"):
             protect(args.output / file, "a download record")
-        if (target.is_relative_to(args.output.resolve()) and (
-                target.name.casefold() == "provenance.json"
-                or target.name.casefold().endswith((".pdf", ".bib", ".provenance.json")))):
-            raise ValueError("--result-file must not replace a delivered paper or provenance")
-    if roots and _inside_research_run(target, roots):
+        if inside_directories(target, [args.output]):
+            if (target.name.casefold() == "provenance.json"
+                    or target.name.casefold().endswith((".pdf", ".bib", ".provenance.json"))):
+                raise ValueError("--result-file must not replace a delivered paper or provenance")
+            # Numbered templates can put {ext} anywhere in a filename.
+            if getattr(args, "selection", None) is not None:
+                try:
+                    records = SelectionStore.load(args.selection).records
+                except (OSError, ValueError):
+                    records = ()
+                for record in records:
+                    for path in (record.relative_pdf, record.relative_bibtex, record.relative_provenance):
+                        protect(args.output / path, "a reserved delivery path")
+    if roots and inside_directories(target, roots):
         raise ValueError("--result-file must stay outside input and output run directories")
 
 
@@ -1310,6 +1303,8 @@ def build_parser() -> argparse.ArgumentParser:
     acquire = subparsers.add_parser("acquire", help="acquire a frozen corpus selection")
     acquire_modes = acquire.add_subparsers(dest="acquire_mode", required=True)
     acquire_corpus = acquire_modes.add_parser("corpus", help="acquire selected paper pairs")
+    from acquire_research_papers import capability_cli
+    capability_cli.reuse_options(acquire_corpus)
     acquire_corpus.add_argument("--selection", type=Path, required=True)
     acquire_corpus.add_argument("--output", type=Path, required=True)
     acquire_corpus.add_argument("--ieee-profile")
@@ -1357,7 +1352,6 @@ def build_parser() -> argparse.ArgumentParser:
     evidence_research.add_argument("--run", type=Path, required=True)
     evidence_research.add_argument("--records", type=Path, required=True)
     evidence_research.add_argument("--export-csv", action="store_true", help="export papers and claim coverage tables")
-    from acquire_research_papers import capability_cli
     capability_cli.register(subparsers, discover_modes=discover_modes, review_modes=review_modes,
                             evidence_modes=evidence_modes, acquire_modes=acquire_modes)
     from acquire_research_papers import host_support
@@ -1445,6 +1439,14 @@ def _run_cli(
             return 64
         if args.background is None:
             _RESULT_FILE.set(target)
+    if hasattr(args, "reuse_from"):
+        try:
+            from acquire_research_papers.acquisition.reuse import check_reuse_paths
+            check_reuse_paths(args.reuse_from, args.reuse_selection, args.output,
+                              getattr(args, "run", None), args.background)
+        except (OSError, RuntimeError, ValueError) as exc:
+            _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
+            return 64
     if args.version:
         _emit({"name": "acquire-research-papers", "version": __version__})
         return 0
@@ -1547,6 +1549,7 @@ def _run_cli(
             payload = {"status": "error", "error_code": code, "phase": phase, "message": str(exc)}
             if isinstance(exc, configuration_commands.IeeeDiagnosticError):
                 payload["diagnostics"] = exc.diagnostics
+                payload["next_actions"] = exc.next_actions
             _emit(payload)
             return 75 if code == "network_transient" else 69 if code == "access_required" else 78
     if args.command in {"config", "credentials"} and args.config_mode == "status":
@@ -1880,6 +1883,8 @@ def _run_cli(
                 result = app.corpus_acquisition.run(
                     args.selection,
                     destination,
+                    reuse_from=args.reuse_from,
+                    reuse_selection=args.reuse_selection,
                     deferred_hosts=args.defer_host,
                     retry_manual=args.retry_manual,
                     parallel_hosts=args.parallel_hosts,
@@ -1896,6 +1901,7 @@ def _run_cli(
                     "paper_manifest": str(result.paper_manifest_path),
                     "manifest": str(result.manifest_path),
                     "total": result.total,
+                    "reused_from_prior": result.reused_from_prior,
                     "delivered": result.delivered,
                     "manual_required": result.manual_required,
                     "retryable": result.retryable,

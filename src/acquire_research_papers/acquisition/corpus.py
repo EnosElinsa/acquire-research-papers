@@ -23,11 +23,14 @@ from acquire_research_papers.acquisition.manual_handoff import (
     validate_manual_pair,
 )
 from acquire_research_papers.acquisition.outcomes import PAUSE_HOST, failure_outcome
+from acquire_research_papers.acquisition.reuse import (
+    REUSE_KEY, SOURCE_FILES, PriorDelivery, PriorPair, check_reuse_paths,
+)
 from acquire_research_papers.acquisition.router import canonical_landing_url, doi_publisher_host
 from acquire_research_papers.models import DOI_HOSTS, normalize_doi
-from acquire_research_papers.paths import resolve_path
+from acquire_research_papers.paths import inside_directories, resolve_path
 from acquire_research_papers.resolver import AmbiguousInput
-from acquire_research_papers.run_context import RunContext, RunLocked
+from acquire_research_papers.run_context import RunContext, RunLocked, lock_state
 from acquire_research_papers.selection import SelectionRecord, SelectionStore
 
 
@@ -168,19 +171,24 @@ def _normalized_record_host(record: SelectionRecord) -> str:
 
 def _expected_paths(record: SelectionRecord, root: Path) -> dict[str, Path]:
     resolved_root = resolve_path(root)
-    paths = {
-        "pdf": resolve_path(resolved_root / record.relative_pdf),
-        "bibtex": resolve_path(resolved_root / record.relative_bibtex),
-        "provenance": resolve_path(resolved_root / record.relative_provenance),
-    }
-    if any(path == resolved_root or resolved_root not in path.parents for path in paths.values()):
-        raise ValueError("selection delivery path escapes the output root")
+    paths = {}
+    for kind, name in (("pdf", record.relative_pdf), ("bibtex", record.relative_bibtex),
+                       ("provenance", record.relative_provenance)):
+        if not isinstance(name, str) or not name or Path(name).anchor or ".." in Path(name).parts:
+            raise ValueError("invalid relative delivery path")
+        path = resolved_root / name
+        if path == resolved_root or resolve_path(path) != path:
+            raise ValueError("selection delivery path is redirected or escapes the output root")
+        paths[kind] = path
     return paths
 
 
 def _check_reservations(selection: SelectionStore, destination: Path) -> None:
     """A valid file hash alone does not guarantee disjoint delivery targets."""
     seen_ids: set[str] = set()
+    managed = (*SOURCE_FILES, MANUAL_PAGE, "manual-download.csv", "retryable-downloads.csv",
+               "paper-manifest.csv", ".arp-acquisition", INTERRUPTED_DIRECTORY,
+               ".arp-run.lock", "run-context.json")
     seen_paths: set[str] = set()
     for record in selection.records:
         if record.selection_id in seen_ids:
@@ -188,7 +196,7 @@ def _check_reservations(selection: SelectionStore, destination: Path) -> None:
         seen_ids.add(record.selection_id)
         for path in _expected_paths(record, destination).values():
             key = str(path).casefold()
-            if key in seen_paths:
+            if key in seen_paths or path.relative_to(destination).parts[0].casefold() in managed:
                 raise ValueError("delivery layout contains a path collision")
             seen_paths.add(key)
 
@@ -227,6 +235,12 @@ def _read_previous(path: Path, records: tuple[SelectionRecord, ...]) -> dict[str
                     value["state"] != "manual_required" or value.get("error_code") != "access_required"
                 ):
                     raise ValueError("inconsistent access refusal")
+                if REUSE_KEY in value and (
+                    value["state"] not in {"delivered", IN_PROGRESS_STATE}
+                    or not isinstance(value[REUSE_KEY], str)
+                    or not re.fullmatch("[0-9a-f]{64}", value[REUSE_KEY])
+                ):
+                    raise ValueError("invalid prior selection hash")
                 previous[selection_id] = value
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError("existing acquisition output has an unreadable acquisition manifest") from exc
@@ -618,6 +632,7 @@ class AcquisitionRunResult:
     not_retried: int = 0
     # A checklist page with the official link of every manual-download item.
     manual_page_path: Path | None = None
+    reused_from_prior: int = 0
 
 
 def _write_acquisition_outputs(
@@ -706,6 +721,7 @@ def _write_acquisition_outputs(
         for state in ("delivered", "manual_required", "retryable", "contract_error")
     }
     complete = counts["delivered"] == len(rows)
+    reused = sum(row["state"] == "delivered" and REUSE_KEY in row for row in rows)
     status = "delivered" if complete else "partial"
     manifest = {
         "schema_version": 1,
@@ -715,6 +731,7 @@ def _write_acquisition_outputs(
         "total": len(rows),
         **counts,
         "not_retried": not_retried,
+        "reused_from_prior": reused,
         "complete": complete,
         "acquisition_manifest": acquisition_path.name,
         "manual_download": manual_path.name if manual_path else None,
@@ -740,6 +757,7 @@ def _write_acquisition_outputs(
         contract_error=counts["contract_error"],
         complete=complete,
         not_retried=not_retried,
+        reused_from_prior=reused,
         manual_page_path=manual_page_path,
     )
 
@@ -878,12 +896,23 @@ class CorpusAcquisitionWorkflow:
         deferred_hosts: Iterable[str] = (),
         retry_manual: bool = False,
         parallel_hosts: int | None = None,
+        reuse_from: Path | None = None,
+        reuse_selection: Path | None = None,
     ) -> AcquisitionRunResult:
         deferred = _normalize_exact_hosts(deferred_hosts)
         selection = SelectionStore.load(selection_manifest)
         destination = resolve_path(output)
+        check_reuse_paths(reuse_from, reuse_selection, destination)
+        source = None
+        if reuse_from is not None and reuse_selection is not None:
+            source = load_prior_delivery(selection, reuse_from, reuse_selection)
+            if inside_directories(source.selection.selected_path, [destination]):
+                raise ValueError("prior selection files must stay outside --output")
+            for name in (".arp-acquisition", INTERRUPTED_DIRECTORY):
+                if resolve_path(destination / name) != destination / name:
+                    raise ValueError("reuse output has a redirected working directory")
         with _batch_lock(destination):
-            return self._acquire(selection, destination, deferred, retry_manual, parallel_hosts)
+            return self._acquire(selection, destination, deferred, retry_manual, parallel_hosts, source)
 
     def _acquire(
         self,
@@ -892,6 +921,7 @@ class CorpusAcquisitionWorkflow:
         deferred: frozenset[str],
         retry_manual: bool,
         parallel_hosts: int | None,
+        source: PriorDelivery | None,
     ) -> AcquisitionRunResult:
         not_retried = 0
         _check_reservations(selection, destination)
@@ -1032,6 +1062,8 @@ class CorpusAcquisitionWorkflow:
                 record, prior, destination
             )
             if settled is not None:
+                if prior and prior.get("state") == IN_PROGRESS_STATE and REUSE_KEY in prior:
+                    settled[REUSE_KEY] = prior[REUSE_KEY]
                 checkpoint(record.selection_id, settled)
                 settled_rows[record.selection_id] = settled
                 continue
@@ -1042,6 +1074,18 @@ class CorpusAcquisitionWorkflow:
                 path.exists() for path in _expected_paths(record, destination).values()
             ):
                 raise _unverified_reserved_error(record, destination)
+            if source is not None and record.selection_id in source.pairs:
+                source_hash = source.selection.manifest["selected_sha256"]
+                checkpoint(record.selection_id, {**_in_progress_row(record), REUSE_KEY: source_hash})
+                pair = source.pairs[record.selection_id]
+                copied = pair.copy_to(_expected_paths(record, destination))
+                verified = _delivered_row(record, copied, destination)
+                if verified is None:
+                    raise ValueError("copied delivery failed verification")
+                verified[REUSE_KEY] = source_hash
+                checkpoint(record.selection_id, verified)
+                settled_rows[record.selection_id] = verified
+                continue
             if not retry_manual and prior and prior.get(ACCESS_REFUSED) is True:
                 # The publisher or institution refused this paper last time; asking again would
                 # reopen a login or repeat the refusal. --retry-manual asks again.
@@ -1119,6 +1163,44 @@ def _finished_ledger(selection: SelectionStore, destination: Path) -> dict[str, 
     ):
         raise ValueError("existing acquisition output has an unreadable acquisition manifest")
     return previous
+
+
+def load_prior_delivery(
+    selection: SelectionStore, directory: Path, manifest: Path, *, inputs_only: bool = False,
+) -> PriorDelivery:
+    """Load bound paths for run tracking. Verify contents before any actual acquisition."""
+    root = resolve_path(directory)
+    old = SelectionStore.load(manifest)
+    try:
+        if lock_state(root / ".arp-acquisition")["state"] == "held":
+            raise ValueError("prior acquisition is still running")
+        files = [root / name for name in SOURCE_FILES]
+        if any(resolve_path(path) != path for path in files):
+            raise ValueError("prior delivery has redirected ledger files")
+        before = [sha256_file(path) for path in files]
+        ledger = _finished_ledger(old, root)
+        records = {item.selection_id: item for item in old.records}
+        pairs: dict[str, PriorPair] = {}
+        source = PriorDelivery(root, old, pairs)
+        source.check_counts(ledger)
+        for record in selection.records:
+            previous = ledger.get(record.selection_id)
+            if not previous or previous["state"] != "delivered":
+                continue
+            original = records[record.selection_id]
+            pair = PriorPair(_expected_paths(original, root), previous)
+            # A tracked command fingerprints all inputs and outputs before using a
+            # cached result. Parse each retained PDF only when the step executes.
+            if not inputs_only:
+                if not _verified_previous(original, previous, root):
+                    raise ValueError(f"prior delivery no longer verifies for {record.selection_id}")
+                pair.verify(original, record)
+            pairs[record.selection_id] = pair
+        if [sha256_file(path) for path in files] != before:
+            raise ValueError("prior acquisition changed during verification")
+        return source
+    except OSError as exc:
+        raise ValueError("prior acquisition files are missing or unreadable") from exc
 
 
 def load_manual_queue(selection_manifest: Path, output: Path) -> ManualQueue:

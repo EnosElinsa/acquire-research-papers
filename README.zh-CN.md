@@ -134,6 +134,8 @@ arp evidence research --run <research-run> --records <evidence-review.jsonl>
 
 无法访问的论文继续留在冻结选集中，并写入 `manual-download.csv`；临时失败写入 `retryable-downloads.csv`。重跑会从断点继续。详见[论文集检索](https://enoselinsa.github.io/acquire-research-papers/zh/corpus/)和[自动获取](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/)。
 
+开发版可以用 `--reuse-from` 和 `--reuse-selection` [在新选集中复用已核验的文件](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#reuse-delivery)。批量获取 IEEE 论文前，可用院校档案[先验证一篇论文](https://enoselinsa.github.io/acquire-research-papers/zh/ieee/#check-one-paper)。
+
 ## 文献调研实际如何工作
 
 可靠的文献调研不能只运行一次关键词搜索。skill 使用四轮互补检索（直接术语、机制拆解、引用扩展和主动证伪），并组织成明确分阶段、可恢复的流程：

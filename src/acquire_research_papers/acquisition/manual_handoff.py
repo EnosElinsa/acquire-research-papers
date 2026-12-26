@@ -89,8 +89,15 @@ def _compact_words(value: str) -> str:
     return _normalized_words(value).replace(" ", "")
 
 
-def _compact_doi(value: str) -> str:
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", value).casefold())
+def _contains_doi(text: str, doi: str) -> bool:
+    # Extraction can insert whitespace inside a DOI. Keep the surrounding text
+    # intact so a longer suffix cannot pass as the requested identifier.
+    normalized = unicodedata.normalize("NFKC", doi).casefold()
+    pattern = r"\s*".join(re.escape(c) for c in normalized if not c.isspace())
+    return bool(pattern and re.search(
+        r"(?<!\w)" + pattern + r"(?![\w/-]|[.:;]\w)",
+        unicodedata.normalize("NFKC", text).casefold(),
+    ))
 
 
 def _file_state(path: Path) -> FileState:
@@ -139,8 +146,7 @@ def pdf_identity_matches(text: PdfIdentityText, document: SourceDocument) -> boo
             or _compact_words(document.metadata.title) in _compact_words(text.title_text)
         )
     )
-    doi_matches = bool(doi and _compact_doi(doi) in _compact_doi(text.identity_text))
-    return title_matches and (not doi or doi_matches)
+    return title_matches and (not doi or _contains_doi(text.identity_text, doi))
 
 
 def validate_pdf_identity(path: Path, document: SourceDocument) -> None:

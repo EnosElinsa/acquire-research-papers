@@ -134,6 +134,8 @@ Two pending states are expected:
 
 An inaccessible paper stays in the frozen selection and is written to `manual-download.csv`; a transient failure goes to `retryable-downloads.csv`. Reruns resume from checkpoints. See [corpus discovery](https://enoselinsa.github.io/acquire-research-papers/corpus/) and [acquisition](https://enoselinsa.github.io/acquire-research-papers/acquisition/).
 
+In the development build, [reuse verified files in a new selection](https://enoselinsa.github.io/acquire-research-papers/acquisition/#reuse-delivery) with `--reuse-from` and `--reuse-selection`. Before a large IEEE batch, [check one paper](https://enoselinsa.github.io/acquire-research-papers/ieee/#check-one-paper) with your institution profile.
+
 ## How literature research actually works
 
 A defensible literature investigation needs more than one keyword query. The skill searches with four complementary passes (direct terminology, mechanism decomposition, citation expansion, and falsification) in an explicit, resumable pipeline:

@@ -95,7 +95,7 @@ def test_doctor_distinguishes_public_download_from_subscription(tmp_path, monkey
     bridge = SimpleNamespace(retrieve=lambda ref: SimpleNamespace(access='public'))
     monkeypatch.setattr(config, 'bridge_for', lambda *args, **kwargs: bridge)
     monkeypatch.setattr(config.IeeeXploreAdapter, '_pair', lambda self, result:
-        SimpleNamespace(document=SimpleNamespace(metadata=None), bibtex_text='@article{k,title={Work}}'))
+        SimpleNamespace(document=SimpleNamespace(metadata=None), bibtex_text='@article{k,title={Work},doi={10.1234/example}}'))
     monkeypatch.setattr(config, 'verify_bibliography', lambda *args: None)
     assert run_cli(['config','ieee','doctor','--reference','10.1234/example']) == 0
     output = json.loads(capsys.readouterr().out)

@@ -36,6 +36,13 @@ def _output_options(command):
     command.add_argument("--run", type=Path)
 
 
+def reuse_options(command) -> None:
+    command.add_argument("--reuse-from", type=Path, metavar="DIR",
+                         help="copy verified pairs from a finished acquisition into a separate output")
+    command.add_argument("--reuse-selection", type=Path, metavar="MANIFEST",
+                         help="original frozen selection manifest for --reuse-from")
+
+
 def register(subparsers, *, discover_modes, review_modes, evidence_modes, acquire_modes):
     metadata = subparsers.add_parser("metadata", help="resolve identities or enrich records independently")
     modes = metadata.add_subparsers(dest="metadata_mode", required=True)
@@ -115,6 +122,7 @@ def register(subparsers, *, discover_modes, review_modes, evidence_modes, acquir
     evidence.add_argument("--records", type=Path, required=True)
     _output_options(evidence)
     acquire = acquire_modes.add_parser("selection", help="acquire a generic frozen selection")
+    reuse_options(acquire)
     acquire.add_argument("--selection", type=Path, required=True)
     acquire.add_argument("--defer-host", action="append", default=[])
     acquire.add_argument("--retry-manual", action="store_true",
@@ -348,7 +356,7 @@ def dispatch(args, *, application=None) -> dict:
         output = ensure_outside_repository(output, repository)
     run = ensure_outside_repository(args.run, repository) if args.run else None
     inputs = [value for name, value in vars(args).items() if isinstance(value, Path)
-              and name not in {"run", "output", "env_file", "result_file"}]
+              and name not in {"run", "output", "env_file", "result_file", "reuse_from"}]
     if args.command == "metadata" and args.metadata_mode == "enrich":
         inputs.append(Path(args.input))
     identity_path = None
@@ -372,12 +380,18 @@ def dispatch(args, *, application=None) -> dict:
         # Validate frozen contents even when a prior successful step is reusable.
         selection = SelectionStore.load(args.selection)
         inputs.append(selection.selected_path)
+        if args.reuse_from is not None and run is not None:
+            from acquire_research_papers.acquisition.corpus import load_prior_delivery
+            prior = load_prior_delivery(selection, args.reuse_from, args.reuse_selection,
+                                        inputs_only=True)
+            inputs.extend(prior.inputs())
     _check_paths(args, paths, inputs, output, run)
     # Options that change how a command reports, not what it computes, stay out of the
     # run fingerprint, so adding them to a rerun still resumes the same step.
     parameters = {name: str(value.resolve()) if isinstance(value, Path) else value
                   for name, value in vars(args).items()
-                  if name not in {"env_file", "result_file", "progress", "fresh"}}
+                  if name not in {"env_file", "result_file", "progress", "fresh"}
+                  and not (name in {"reuse_from", "reuse_selection"} and value is None)}
     if args.command == "discover" and (args.venue or args.issn or args.preset):
         # Older outputs and --run steps can contain unfiltered records, or a
         # completed search that did not send the requested journal restriction.
@@ -527,6 +541,8 @@ def dispatch(args, *, application=None) -> dict:
         elif args.command == "acquire":
             assert output is not None
             result = app().corpus_acquisition.run(args.selection, output,
+                                                  reuse_from=args.reuse_from,
+                                                  reuse_selection=args.reuse_selection,
                                                   deferred_hosts=args.defer_host,
                                                   retry_manual=args.retry_manual,
                                                   parallel_hosts=args.parallel_hosts)
@@ -544,6 +560,7 @@ def dispatch(args, *, application=None) -> dict:
                         "failed" if result.contract_error and not result.manual_required
                         and not result.retryable else "pending"),
                     "completed": result.delivered, "pending": len(rows) - result.delivered,
+                    "reused_from_prior": result.reused_from_prior,
                     "items": items, "outputs": [str(p) for p in artifacts if p is not None],
                     "next_actions": [{"action": "manual-fetch" if item["status"] == "user_download"
                         else "inspect-source" if item["status"] == "failed" else "resume",

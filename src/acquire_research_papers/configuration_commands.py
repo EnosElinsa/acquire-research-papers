@@ -16,20 +16,25 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from acquire_research_papers.acquisition.adapters.ieee import (
+    IEEE_HOST,
     IeeeBridge,
     IeeeBridgeError,
+    IeeeTransientError,
     IeeeXploreAdapter,
     reuse_browser_enabled,
 )
 from acquire_research_papers.acquisition.base import NotOfficial
+from acquire_research_papers.acquisition.outcomes import IEEE_ACCESS_PHASES, IEEE_LOGIN_PHASES
 from acquire_research_papers.artifacts import InvalidPdfError
 from acquire_research_papers.bibliography import (
     BibMissing, MetadataMismatch, parse_bibtex, verify_bibliography,
 )
 from acquire_research_papers.http import NetworkTransient
 from acquire_research_papers.institution_profiles import InstitutionStore, profile_id, validate_profile
+from acquire_research_papers.models import doi_reference
 from acquire_research_papers.paths import AppPaths
 from acquire_research_papers.file_credentials import CredentialManager, TOKEN_HOSTS
 
@@ -41,6 +46,7 @@ class IeeeDiagnosticError(IeeeBridgeError):
         super().__init__(phase, message)
         self.diagnostics = diagnostics
         self.retryable = retryable
+        self.next_actions = [message]
 
 
 def runtime_paths() -> AppPaths:
@@ -573,31 +579,126 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
                       "returned_to_ieee": True, "access": result.get("access", "unknown")}
         store.record_validation(profile["id"], result)
         return result
-    diagnostic = {"configuration_valid": True, "download_verified": False,
-                  "returned_to_ieee": None, "institution_login_completed": None,
-                  "access": "unknown"}
+    return _ieee_doctor(store, profile, bridge, args.reference)
+
+
+# Only the known phase names and static guidance may enter public results.
+# Browser errors can contain URLs, local paths or parts of a citation.
+_TRANSPORT_PHASES = {
+    "paper-navigation", "paper-http-418", "pdf-frame", "pdf-request-timeout", "citation-request-timeout",
+    "carsi-ieee-resource", "carsi-navigation", "institutional-return",
+}
+_REFERENCE_PHASES = {"paper-metadata", "title-search-result", "resolve-paper"}
+_ARTIFACT_PHASES = {"download-validation", "citation-export", "pdf-link", "pdf-frame"}
+_PROFILE_PHASES = {"configuration", "carsi-entity-id", "form-contract", "path-boundary"}
+_BRIDGE_PHASES = (IEEE_ACCESS_PHASES | _TRANSPORT_PHASES | _REFERENCE_PHASES | _ARTIFACT_PHASES
+                  | _PROFILE_PHASES | {"automation", "automation-output", "profile-in-use",
+                                       "session-request", "transition-log", "dependency-install",
+                                       "unsupported-platform"})
+
+
+def _doctor_phase(error: Exception, *, validating: bool) -> str:
+    if isinstance(error, IeeeBridgeError):
+        return error.phase if error.phase in _BRIDGE_PHASES else "automation"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "dependency-timeout"
+    if isinstance(error, NetworkTransient):
+        if isinstance(error, IeeeTransientError) and error.phase in _TRANSPORT_PHASES:
+            return error.phase
+        return "publisher-transport"
+    if isinstance(error, OSError):
+        return "local-io"
+    if validating or isinstance(error, (InvalidPdfError, MetadataMismatch, BibMissing, NotOfficial)):
+        return "artifact-validation"
+    return "configuration"
+
+
+def _doctor_action(phase: str, *, retryable: bool) -> str:
+    if phase in {"dependency-install", "dependency-timeout"}:
+        return "Check the pinned Playwright installation and network settings, then retry later."
+    if retryable:
+        return "Check the connection and retry this reference later. Access remains unverified."
+    if phase == "unsupported-platform":
+        return "Use Windows for this check or import the official download with manual-fetch."
+    if phase == "profile-in-use":
+        return "Wait for the other task using this browser profile to finish before checking again."
+    if phase == "unexpected-auth-host":
+        return "Stop and confirm the official sign-in host with the institution before entering credentials."
+    if phase == "credential-read":
+        return "Check the selected profile and its local credential configuration privately."
+    if phase in {"attribute-release-controls", "attribute-release-required"}:
+        return "Review the institution's attribute release request in the visible browser."
+    if phase in {"access-required", "download-after-auth"}:
+        return "Check whether your library covers this article or import an official pair with manual-fetch."
+    if phase in {"institutional-return", "carsi-navigation", "carsi-ieee-resource"}:
+        return "Confirm that the official library entry returns to IEEE Xplore in the same browser."
+    if phase in {"form-contract", "institution-username", "institution-password", "institution-login"}:
+        return "Review the institution's sign-in form and the profile's exact labels before retrying."
+    if phase in _PROFILE_PHASES or phase in {"carsi-school", "carsi-institution", "carsi-login"}:
+        return "Check the selected institution profile against the library's official access instructions."
+    if phase in IEEE_LOGIN_PHASES:
+        return "Run arp config ieee login with the same profile and finish the visible login prompts."
+    if phase in _REFERENCE_PHASES:
+        return "Check the paper reference and use the exact IEEE Xplore document URL."
+    if phase in _ARTIFACT_PHASES or phase == "artifact-validation":
+        return "Check that the official PDF and native BibTeX match the requested IEEE reference."
+    if phase == "local-io":
+        return "Check local storage and write permissions for the IEEE work directory."
+    return "Run arp doctor to check local browser dependencies and inspect the visible browser."
+
+
+def _document_number(url: str) -> str | None:
+    if not url.lower().startswith(("https://", "http://")):
+        return None
+    parsed = urlsplit(url)
+    if parsed.hostname == IEEE_HOST and (match := re.fullmatch(r"/document/([0-9]+)/?", parsed.path)):
+        return match.group(1)
+    return None
+
+
+def _ieee_doctor(store: InstitutionStore, profile: dict[str, Any], bridge: IeeeBridge,
+                 reference: str) -> dict[str, Any]:
+    diagnostic: dict[str, Any] = {
+        "configuration_valid": True, "download_verified": False,
+        "returned_to_ieee": None, "institution_login_completed": None, "access": "unknown",
+    }
+    validating = False
     try:
-        result = bridge.retrieve(args.reference)
-        diagnostic.update(returned_to_ieee=True, access=result.access,
-                          institution_login_completed=True if result.access == "institutional" else None)
+        result = bridge.retrieve(reference)
+        validating = True
+        access = result.access
+        if access not in ("institutional", "public", "existing_session_or_network"):
+            access = "unknown"
+        diagnostic.update(returned_to_ieee=True, access=access,
+                          institution_login_completed=True if access == "institutional" else None)
         pair = IeeeXploreAdapter(bridge)._pair(result)
-        verify_bibliography(pair.document.metadata, parse_bibtex(pair.bibtex_text))
-        diagnostic = {"status": "verified", "configuration_valid": True, "download_verified": True,
-                      "returned_to_ieee": True, "access": result.access,
-                      "institution_login_completed": True if result.access == "institutional" else None}
-        updated = store.record_validation(profile["id"], diagnostic)
-        return {**diagnostic, **updated["last_validation"]}
-    except (IeeeBridgeError, NetworkTransient, MetadataMismatch, BibMissing, InvalidPdfError,
-            NotOfficial, OSError, subprocess.TimeoutExpired) as exc:
+        citation = parse_bibtex(pair.bibtex_text)
+        verify_bibliography(pair.document.metadata, citation)
+        expected_doi = doi_reference(reference)
+        requested_number = _document_number(reference.strip())
+        if ((expected_doi and expected_doi != citation.doi_candidate)
+                or (requested_number and requested_number != _document_number(result.landing_url))):
+            raise MetadataMismatch("IEEE reference mismatch")
+    except (IeeeBridgeError, NetworkTransient, ValueError, NotOfficial,
+            OSError, subprocess.TimeoutExpired) as exc:
         retryable = isinstance(exc, (NetworkTransient, subprocess.TimeoutExpired))
-        phase = (exc.phase if isinstance(exc, IeeeBridgeError) else
-                 "dependency-timeout" if isinstance(exc, subprocess.TimeoutExpired) else
-                 "publisher-transport" if isinstance(exc, NetworkTransient) else
-                 "local-io" if isinstance(exc, OSError) else "artifact-validation")
-        diagnostic.update(phase=phase, requires_user_action=isinstance(exc, IeeeBridgeError) and
-                          phase in {"access-required", "authentication-not-complete", "manual-login-timeout"})
+        phase = _doctor_phase(exc, validating=validating)
+        if isinstance(exc, NotOfficial):
+            diagnostic.update(returned_to_ieee=None, institution_login_completed=None, access="unknown")
+        diagnostic.update(phase=phase, requires_user_action=not retryable and (
+            phase in IEEE_ACCESS_PHASES or phase in _PROFILE_PHASES))
         updated = store.record_validation(profile["id"], diagnostic)
-        message = ("IEEE runtime dependency setup timed out." if isinstance(exc, subprocess.TimeoutExpired)
-                   else str(exc))
-        raise IeeeDiagnosticError(phase, message, diagnostics=updated["last_validation"],
-                                  retryable=retryable) from exc
+        raise IeeeDiagnosticError(phase, _doctor_action(phase, retryable=retryable),
+                                  diagnostics=updated["last_validation"], retryable=retryable) from exc
+
+    diagnostic["download_verified"] = True
+    updated = store.record_validation(profile["id"], diagnostic)
+    guidance = {
+        "public": "To test subscription coverage, check a paper known to require library access.",
+        "existing_session_or_network": (
+            "This download used an existing session or network. Confirm coverage with the library."
+        ),
+        "unknown": "Confirm the access route with your library before inferring subscription coverage.",
+    }
+    return {"status": "verified", **updated["last_validation"],
+            "next_actions": [guidance[access]] if access in guidance else []}

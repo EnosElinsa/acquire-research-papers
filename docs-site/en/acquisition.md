@@ -25,6 +25,22 @@ Batch acquisition, list downloads and manual reconciliation share `.arp-acquisit
 
 A list download checks local delivery records before contacting a host. The PDF, BibTeX and provenance must belong to one delivery under the requested directory and match their recorded hashes. A verified local hit skips the host wait and remains usable during a pause. New network requests still observe the pause.
 
+## Reuse papers in a new frozen selection {#reuse-delivery}
+
+**Development build only.** The two reuse options are unavailable in v0.19.0. If the selection is unchanged, rerun the original command in its existing directory.
+
+After a second review, keep the first delivery and its frozen selection together. Supply both options and choose a separate output directory. Neither delivery directory may contain the other.
+
+```text
+arp acquire corpus --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json
+```
+
+The first run must have finished with `delivered` or `partial` status. Leave its files in place until the command finishes. The tool checks the old binding and ledger, matches retained papers by `selection_id` across changes in numbering, and verifies the file hashes, PDF identity, citation and provenance before contacting publishers. It copies the original bytes under the new filenames. Removed papers stay in the first delivery. New papers and previously unsuccessful items follow the normal acquisition rules, including `--defer-host`.
+
+`reused_from_prior` counts all delivered papers copied from earlier selections in the current output, including copies kept on a rerun. Their ledger rows record `reused_from_selection_sha256`. The same options work with `arp acquire selection`. Add `--run tracking-2` there to track the source files and outputs. Keep tracking, background jobs and result reports outside the first delivery.
+
+If the first run was interrupted, resume it first. If a retained PDF lacks a readable title or required DOI, or a file fails verification, check the original files or omit **both** reuse options to acquire normally. Once copied, verified files in the new directory can be used independently.
+
 ## Hosts, pacing, and pauses
 
 A batch contacts up to four publisher hosts at the same time (`--parallel-hosts N`; `1` restores one paper at a time), and each host still gets one paper at a time. Requests to one host are spaced; www.usenix.org gets 10 s between requests, as its robots.txt asks. A host is paused for the rest of the run after HTTP 429, three consecutive transient failures, or an institution login failure. IEEE papers of one run share a single dedicated browser, so an institutional login is reused.

@@ -181,3 +181,34 @@ def test_manual_handoff_uses_doi_when_selection_has_no_official_url(
 
     assert document.metadata.landing_url == "https://doi.org/10.1000/manual.test"
     assert document.allowed_hosts == frozenset({"doi.org"})
+
+
+def test_reuse_manual_delivery_without_doi_preserves_documented_next_issue_year(tmp_path, capsys):
+    store, record = make_selection(tmp_path / "first")
+    pdf, bib = write_matching_pair(tmp_path / "downloads", record)
+    bib.write_bytes(bib.read_bytes().replace(b"2026", b"2027"))
+    from acquire_research_papers.acquisition.corpus import CorpusAcquisitionWorkflow
+
+    app = configured_application(tmp_path)
+    app.corpus_acquisition = CorpusAcquisitionWorkflow(acquirer=lambda *_: {"error_code": "access_required"})
+    old, new = tmp_path / "old", tmp_path / "new"
+    options = ["--selection", str(store.manifest_path), "--output", str(old)]
+    command = ["acquire", "corpus", *options, "--defer-host", "publisher.example"]
+    try:
+        assert run_cli(command, application=app) == 0
+        assert json.loads(capsys.readouterr().out)["manual_required"] == 1
+        assert run_cli(["manual-fetch", *options, "--key", record.selection_id, "--pdf", str(pdf),
+                        "--bibtex", str(bib), "--no-open"], application=app) == 0
+        capsys.readouterr()
+        assert run_cli(command, application=app) == 0
+        assert json.loads(capsys.readouterr().out)["delivered"] == 1
+        current = SelectionStore.write(tmp_path / "second", store.manifest["spec"],
+                                       [replace(record, key="new-key")])
+        assert run_cli(["acquire", "corpus", "--selection", str(current.manifest_path),
+                        "--output", str(new), "--reuse-from", str(old),
+                        "--reuse-selection", str(store.manifest_path),
+                        "--defer-host", "publisher.example"], application=app) == 0
+        assert json.loads(capsys.readouterr().out)["reused_from_prior"] == 1
+        assert (new / record.relative_bibtex).read_bytes() == bib.read_bytes()
+    finally:
+        app.registry.close()

@@ -2,6 +2,20 @@
 
 IEEE 使用独立、可见的 Chrome profile，因为机构认证和 PDF 请求必须共享同一个隔离浏览器上下文。创建、选择和检查命名院校档案的方法见[配置](configuration.md#命名院校档案)。
 
+## 批量获取前先验证一篇论文 {#check-one-paper}
+
+在 Windows 上，选择一篇确定需要图书馆订阅才能下载的论文。将示例中的档案 ID 和文档编号换成实际值。该命令会联网访问 IEEE Xplore。
+
+```text
+arp config ieee doctor --profile my-institution --reference https://ieeexplore.ieee.org/document/1234567
+```
+
+`download_verified: true` 表示 PDF 和原生 BibTeX 已通过校验。只有 `institutional_entitlement_verified: true` 才能确认检查时机构有权访问这一篇论文。若论文可公开下载、下载依赖已有会话或当前网络，或访问途径不明，机构订阅权限仍待确认。
+
+v0.19.0 已支持这条命令。**开发版**还会核对返回的 IEEE 文档编号是否与指定网址一致。如果传入 DOI，原生引文中必须包含相同的 DOI，检查才能通过。
+
+使用开发版时，即使下载成功也要查看 `next_actions`。失败时可结合 `phase` 和 `diagnostics` 判断下一步操作。遇到 `citation-request-timeout` 可稍后重试，遇到 `artifact-validation` 则应核对论文链接或 DOI 及官方文件。档案会保存最近一次检查的摘要和时间，处理建议只在当次命令输出中显示。
+
 ## CARSI 登录的执行过程
 
 流程会先尝试直接读取论文，不会一开始就读取凭据；缺少权限时才会：

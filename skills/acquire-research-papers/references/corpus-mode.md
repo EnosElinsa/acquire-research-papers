@@ -101,6 +101,14 @@ The acquisition phase verifies the selected-list hash and atomically writes `sel
 
 Reserved numbering and relative paths are assigned when selection is frozen, so automatic and manual acquisition target the same slots. A rerun skips a delivered item only when all three recorded paths and PDF, BibTeX, and provenance hashes still match.
 
+Development build only (unavailable in v0.19.0). For a changed selection, use a separate, non-nested output and supply both the finished delivery and its original selection manifest.
+
+```text
+arp acquire corpus --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json
+```
+
+Only previously delivered papers with the same `selection_id` and verified PDF identity, citation, provenance and hashes are copied. A finished `partial` run is eligible. Report `reused_from_prior` as a count across the current delivery, including earlier copies. Keep both inputs unchanged during the command. If verification fails, inspect the source or omit both options for normal acquisition. The same flags work on `acquire selection` with optional `--run`.
+
 The ledger is checkpointed after every paper. An interrupted run (Ctrl+C, host timeout, crashed browser) leaves `delivery-manifest.json` at status `in_progress` and the current paper as an `in_progress` row; `arp run status` reports it as `interrupted`. Rerun the same command and output: complete pairs whose provenance binds the selection ID and hashes are adopted, and leftovers of the interrupted paper move to `.arp-interrupted/<selection-id>/` instead of being deleted. Any other unverified file in a reserved path stops the run with its path named.
 
 `--defer-host` is a repeatable, run-scoped control for temporarily disabling publisher contact without changing the selection. It accepts exact hostnames only and compares them case-insensitively; a DOI-only record of a supported publisher matches through its DOI registrant prefix. A matching item with no verified prior delivery becomes `manual_required` with `access_required`; a verified prior delivery is still reused. This is publisher-neutral and must not be implemented as a venue-specific selection filter. Host spacing and automatic host pauses are described in [acquisition workflows](workflows.md#ieee-xplore).

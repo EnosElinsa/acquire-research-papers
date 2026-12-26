@@ -2,6 +2,20 @@
 
 IEEE uses a dedicated visible Chrome profile because authenticated access and PDF requests must share one isolated browser context. [Configuration](configuration.md#named-institution-profiles) shows how to create, select, and check a named institution profile.
 
+## Check one paper before a batch {#check-one-paper}
+
+On Windows, choose a paper known to require library access. Replace the profile ID and example document number with your own. This command contacts IEEE Xplore.
+
+```text
+arp config ieee doctor --profile my-institution --reference https://ieeexplore.ieee.org/document/1234567
+```
+
+`download_verified: true` confirms that the PDF and native BibTeX passed validation. Only `institutional_entitlement_verified: true` confirms institutional access for this paper at the time of the check. A public download, an existing session or network, or an unknown access route leaves that question open.
+
+The command is available in v0.19.0. The **development build** also checks that the IEEE document number matches the requested URL. If you supply a DOI, the native citation must include that DOI for the check to succeed.
+
+Read the development build's `next_actions` even after a successful download. On failure, use `phase` and `diagnostics` to decide what to do. For example, retry a `citation-request-timeout` later. For `artifact-validation`, check the reference and the official files. The profile stores a timestamped summary of the latest check. The suggestions appear only in the command output.
+
 ## How a CARSI login proceeds
 
 The workflow first tries the paper without reading credentials. If entitlement is missing, it:

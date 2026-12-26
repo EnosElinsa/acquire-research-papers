@@ -4,6 +4,9 @@ All notable changes to this project are recorded here, newest first. Versions fo
 
 ## Unreleased
 
+- Reuse verified papers from a finished acquisition across frozen selections with `--reuse-from` and `--reuse-selection`. Preserve raw files, track copies across interruptions, protect custom delivery paths and reject partial DOI matches in PDFs.
+- Check the requested DOI or IEEE document number in named-profile diagnostics. Return specific retry or follow-up guidance without including raw browser errors in the report or history.
+
 - Compare saved research rankings with independent relevance labels using `--labels`. Report judged precision, recall against the supplied set, unjudged candidates and changes in relevant papers. Add `--include-review` to check reviewed selections and disagreement.
 - Keep valid results when a research provider returns malformed entries. Retry failed searches and citation lookups, and ignore stray completion records in empty or truncated snapshots.
 

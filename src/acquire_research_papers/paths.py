@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -27,6 +28,27 @@ def resolve_path(path: Path) -> Path:
     if _EXTENDED_DRIVE.match(text):
         return Path(text[4:])
     return resolved
+
+
+def inside_directories(target: Path, roots: Sequence[Path]) -> bool:
+    # Resolve links first. Existing ancestors may also alias a run via a
+    # case-insensitive or Unicode-normalizing filesystem.
+    target = resolve_path(target)
+    resolved = {resolve_path(root) for root in roots}
+    if any(target.is_relative_to(root) for root in resolved):
+        return True
+    identities = set()
+    for root in resolved:
+        if root.is_dir():
+            info = root.stat()
+            if info.st_ino:
+                identities.add((info.st_dev, info.st_ino))
+    for parent in (target, *target.parents):
+        if parent.is_dir():
+            info = parent.stat()
+            if (info.st_dev, info.st_ino) in identities:
+                return True
+    return False
 
 
 @dataclass(frozen=True)

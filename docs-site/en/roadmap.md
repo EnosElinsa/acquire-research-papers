@@ -5,9 +5,9 @@ These are improvement priorities, not claims about current support.
 ## Near term
 
 1. **Evaluate search trends.** The development build [scores rankings against independent labels](research.md#evaluate-searches). Expand the two synthetic cases to cover more ranking limits and repeat the comparisons with independently judged topics.
-2. **Improve IEEE institution diagnostics.** Extend the current named-profile doctor with clearer first-use adaptation and live access diagnostics while keeping secrets private.
+2. **Improve IEEE institution diagnostics.** The development build [checks a specific paper](ieee.md#check-one-paper) and suggests next steps. Test the guidance across more institutions and simplify first-time setup.
 3. **Productize ACM authorized access.** Design a dedicated visible, isolated, exact-host browser contract with the same fail-closed standards as IEEE; retain manual fallback when access or page shape is unknown.
-4. **Extend safe delta acquisition.** Build on the existing library import/update plans to bind new frozen selections while preserving verified files.
+4. **Extend incremental acquisition.** The development build [copies verified papers between frozen selections](acquisition.md#reuse-delivery). Next, connect library update plans to a preview of papers to copy or acquire.
 5. **Expand composition guidance.** Build on the shipped recipes, input templates, and run summaries; evaluate optional init helpers after their contracts stabilize.
 
 ## Medium term
