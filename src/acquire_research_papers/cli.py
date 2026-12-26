@@ -145,6 +145,23 @@ def _inside_research_run(target: Path, roots: Sequence[Path]) -> bool:
     return False
 
 
+def _check_research_result_file(args: argparse.Namespace, target: Path) -> None:
+    if args.command == "compare":
+        roots = args.runs
+    elif getattr(args, f"{args.command}_mode", None) == "research":
+        roots = ([root for root in (args.output, args.extend) if root is not None]
+                 if args.command == "discover" else [args.run])
+        for name in ("brief", "decisions", "records"):
+            path = getattr(args, name, None)
+            if path is not None and (path.resolve() == target or (
+                    path.is_file() and target.is_file() and path.samefile(target))):
+                raise ValueError(f"--result-file must not replace --{name}")
+    else:
+        return
+    if _inside_research_run(target, roots):
+        raise ValueError("--result-file must stay outside all input and output research runs")
+
+
 def _research_context(paths: AppPaths, destination: Path) -> RunContext:
     # All CLI phases share a lock, even before the new snapshot directory exists.
     name = os.path.normcase(destination.resolve())
@@ -1318,8 +1335,8 @@ def _run_cli(
             return 64
         try:
             target = args.result_file.resolve()
-            if args.command == "compare" and _inside_research_run(target, args.runs):
-                raise ValueError("--result-file must stay outside every compared research run")
+            # Even an error is emitted to this path. Validate before binding it.
+            _check_research_result_file(args, target)
         except (OSError, RuntimeError, ValueError) as exc:
             _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
             return 64

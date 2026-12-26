@@ -11,7 +11,9 @@
 3. **引用扩展：**从高相关种子论文查看后向参考文献、前向引用、Related Work 和引用图近邻。
 4. **主动证伪：**专门寻找可能推翻 gap 的早期工作、等价机制或反例。
 
-`discover research` 生成的关键词检索只含 brief 自身的词：研究问题加场景和机制、全部维度合并、只用机制和场景、以及去掉所提机制后的同一问题（用于证伪）。brief 中 `queries` 和 `synonyms` 的每一项各增加一次检索。引用扩展通过引用图完成，不作为关键词检索。`analysis.rows_per_query` 和 `analysis.max_candidates` 分别设定每次检索的结果数和保留的候选数；`scope.venues` 可以写刊名、ISSN，或 `T-RO` 这类预设名。`scope.publication_types: [review]`、`scope.doi_prefixes`、`scope.title_terms` 的过滤方式与 `discover candidates` 相同。年份、DOI 前缀和期刊限制由各来源在检索时直接应用，返回的结果都在范围内。
+`discover research` 生成的关键词检索只含 brief 自身的词：研究问题加场景和机制、全部维度合并、只用机制和场景、以及去掉所提机制后的同一问题（用于证伪）。brief 中 `queries` 和 `synonyms` 的每一项各增加一次检索。引用扩展通过引用图完成，不作为关键词检索。`analysis.max_candidates` 限制保留的候选数。`scope.venues` 可以写刊名、ISSN，或 `T-RO` 这类预设名。`scope.publication_types: [review]`、`scope.doi_prefixes`、`scope.title_terms` 的过滤方式与 `discover candidates` 相同。
+
+`analysis.rows_per_query` 限制每个来源每次查询的返回量，本地过滤和去重后可能更少。Crossref 和 Semantic Scholar 使用年份区间，OpenAlex 可以指定离散年份。只有 Crossref 在服务端按 DOI 前缀过滤。期刊过滤取决于来源及可用的 ISSN 或刊名。程序会对关键词检索和引用图返回的每篇论文重新核对范围。指定单个 ISSN 时，仅在记录缺少 ISSN 时才用已知的对应刊名匹配。
 
 标题和摘要足以提出候选并做初筛。若要判断某篇论文直接支持、反驳或已经解决某个研究问题，必须阅读正文，记录章节或页码，并保留简短摘录。Gap 结论必须限定在已经搜索的范围内，并列出最接近的反例。
 
@@ -45,7 +47,7 @@ Research mode 是明确分阶段、可恢复的流程，不是无人参与的一
 | `citation_frontier_growing` | 最后一个引用图步骤仍新增同样多的论文 | 提高 `analysis.graph_seed_limit` 或 `analysis.graph_neighbors_per_direction` |
 | `seeds_not_expanded` | 有候选种子因种子上限被跳过 | 提高 `analysis.graph_seed_limit` |
 | `candidate_limit_reached` | 候选数达到上限，排名靠后的论文被截掉 | 检查排序或收窄 brief |
-| `provider_failures` | 某个检索或引用图来源失败 | 稍后重跑；该来源的结果缺失 |
+| `provider_failures` | 请求失败、响应格式异常或候选身份冲突 | 查看诊断并扩展检索以重试。已通过校验的记录会保留 |
 | `no_recent_work` / `no_earlier_work` | 没有候选落在检索范围内最近三年，或全部候选都在最近三年 | 补充当前或较早的术语和 venue |
 | `no_candidates` | 没有匹配的论文 | 评审前先检查范围、关键词和来源诊断 |
 | `graph_unavailable` | 没有可用的引用图来源 | 检查引用图来源配置 |
@@ -68,6 +70,8 @@ arp review research --run run-2 --decisions run-2-decisions.jsonl
 
 来源、范围、检索词或引用图方向以及请求深度一致时，程序复用成功请求，重试失败请求。候选为空或被截断时，下次会重新请求。缺少可核验请求历史的旧版运行只能提供候选。范围未变且某类检索没有新的有效观测时，会保留该类上次的增长提示。步骤统计只计算本轮执行的请求。
 
+开发版首次扩展旧快照时，会重新请求内置来源，防止沿用误记为成功的异常响应。明确返回空列表仍是有效结果。遇到身份冲突会跳过冲突记录，保留同一请求中的其他有效结果。`--result-file` 须放在所有输入和输出运行目录之外，并与 brief、决策和证据文件分开，出错时也遵循此规则。
+
 请保留 PDF、解析后的 Markdown 和评审文件。证据导入会核对磁盘上的两份文件，并要求全文清单与选集逐篇对应。再次导入时还会检查证据清单和已验证的评审记录。如果解析缓存过期，请重新运行 `acquire research`，复核内容变化后再提交证据。
 
 ## 比较检索快照 {#compare-searches}
@@ -80,7 +84,7 @@ arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.j
 
 命令只读取本地发现阶段的文件，输出 JSON。可选的 `--result-file` 必须位于所有输入目录之外。`steps` 中每项对应相邻两轮。论文如果第二轮跌出、第三轮回归，两次变化都会保留。
 
-- 先看 `counts`。`added` 和 `removed` 按候选 ID 统计进出排名的论文。`outside_scope` 表示超出筛选范围，`dropped_by_limit` 表示受候选数量上限影响。补充 DOI 后论文的候选 ID 可能变化。
+- 先看 `counts`。`added` 和 `removed` 按候选 ID 统计进出排名的论文。`outside_scope` 表示超出筛选范围，`dropped_by_limit` 表示受候选数量上限影响。补充 DOI 后论文的候选 ID 可能变化。如果旧记录已超出范围，但同一 DOI 的新记录重新入选，`follow_up` 会分别统计一次过滤和一次新增，比较时按 ID 计为保留。
 - `changed` 列出保留论文的前后排名、变化的元数据字段、来源、查询词和引用图路径。排名从 1 开始，各类变化可以重叠。比如一篇论文由第 5 名升到第 2 名且新增一条查询路径，`reranked` 和 `routes_changed` 各计一次。
 - 对照 `signals_before` 和 `signals_after` 查看检索上限、来源失败等信号。缺少可核验的记录时显示 `null`。如果查询只能追溯到检索类别或路径 ID，`limited_route_detail` 为真。
 

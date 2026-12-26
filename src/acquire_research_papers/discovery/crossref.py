@@ -10,6 +10,7 @@ from acquire_research_papers.discovery.contracts import (
     CandidatePage,
     DiscoveryRequest,
 )
+from acquire_research_papers.discovery.responses import result_rows
 from acquire_research_papers.http import SafeHttpClient
 from acquire_research_papers.models import normalize_doi
 
@@ -88,7 +89,7 @@ class CrossrefClient:
             provenance={
                 "source": "crossref",
                 "query_url": query_url,
-                "issn": tuple(str(value) for value in item.get("ISSN") or ()),
+                "issn": [str(value) for value in item.get("ISSN") or ()],
             },
             field_provenance={field: ("crossref",) for field in evidence},
         )
@@ -127,9 +128,12 @@ class CrossrefClient:
         request_url = (f"{query_url}&{urlencode({'mailto': self.mailto})}" if self.mailto
                        else query_url)
         payload = self.client.get(request_url).json()
-        message = payload.get("message") or {}
+        if (not isinstance(payload, dict) or payload.get("error") or payload.get("status", "ok") != "ok"
+                or not isinstance(payload.get("message"), dict)):
+            raise ValueError("unexpected Crossref response")
+        message = payload["message"]
         candidates = tuple(
-            self._candidate(item, query_url) for item in message.get("items") or []
+            self._candidate(item, query_url) for item in result_rows(message, "items")
         )
         return CandidatePage(
             candidates=candidates,

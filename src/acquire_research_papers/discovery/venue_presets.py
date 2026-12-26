@@ -255,6 +255,18 @@ def preset_for_issn(issn: str) -> VenuePreset | None:
     return _BY_ISSN.get(issn.strip().upper())
 
 
+def name_for_issn(issn: str) -> str | None:
+    """A name-only search must use the title in force for the requested ISSN."""
+    # Unlike print/electronic pairs, these presets span a title change.
+    key = issn.strip().upper()
+    if key == "2998-4157":
+        return "IEEE Transactions on Networking"
+    if key == "2771-3989":
+        return "Field Robotics"
+    preset = preset_for_issn(key)
+    return preset.name if preset else None
+
+
 def _matching(venue: dict[str, Any]) -> VenuePreset | None:
     chosen = venue.get("preset")
     if chosen == "none":

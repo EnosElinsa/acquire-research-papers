@@ -10,6 +10,7 @@ from acquire_research_papers.discovery.contracts import (
     CandidatePage,
     DiscoveryRequest,
 )
+from acquire_research_papers.discovery.responses import result_rows
 from acquire_research_papers.http import (
     HttpStatusError,
     NetworkTransient,
@@ -70,23 +71,8 @@ class OpenAlexClient:
         self.graph_provider_id = "openalex"
 
     def _results(self, parameters: list[tuple[str, str]]) -> list[dict[str, Any]]:
-        query_url = f"{self.endpoint}?{urlencode(parameters)}"
-        try:
-            payload = self.client.get(query_url).json()
-        except RateLimited as exc:
-            raise RateLimited(
-                exc.status_code,
-                self.endpoint,
-                retry_after_seconds=exc.retry_after_seconds,
-            ) from None
-        except HttpStatusError as exc:
-            raise DiscoveryUnavailable(
-                f"OpenAlex request failed with HTTP {exc.status_code}"
-            ) from None
-        except NetworkTransient:
-            raise NetworkTransient("OpenAlex request is temporarily unavailable") from None
-        results = payload.get("results") if isinstance(payload, dict) else None
-        return [item for item in results or () if isinstance(item, dict)]
+        payload = self._payload(f"{self.endpoint}?{urlencode(parameters)}")
+        return result_rows(payload, "results")
 
     @staticmethod
     def _candidate(item: dict[str, Any], query_url: str) -> CandidateMetadata:
@@ -94,6 +80,12 @@ class OpenAlexClient:
         key = openalex_id.rstrip("/").rsplit("/", 1)[-1]
         location = item.get("primary_location") or {}
         source = location.get("source") or {}
+        raw_issns = source.get("issn")
+        issns = list(dict.fromkeys(
+            value.strip().upper()
+            for value in [*(raw_issns if isinstance(raw_issns, list) else ()), source.get("issn_l")]
+            if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{3}[\dXx]", value.strip())
+        ))
         authors = tuple(
             str((authorship.get("author") or {}).get("display_name") or "").strip()
             for authorship in item.get("authorships") or []
@@ -129,7 +121,8 @@ class OpenAlexClient:
             publication_date=str(item.get("publication_date") or "") or None,
             citation_count=int(item.get("cited_by_count") or 0),
             related_ids=related,
-            provenance={"source": "openalex", "query_url": query_url},
+            provenance={"source": "openalex", "query_url": query_url,
+                        **({"issn": issns} if issns else {})},
         )
 
     def search(
@@ -150,23 +143,9 @@ class OpenAlexClient:
         ]
         if filters:
             parameters.append(("filter", filters))
-        query_url = f"{self.endpoint}?{urlencode(parameters)}"
-        try:
-            payload = self.client.get(query_url).json()
-        except RateLimited as exc:
-            raise RateLimited(
-                exc.status_code,
-                self.endpoint,
-                retry_after_seconds=exc.retry_after_seconds,
-            ) from None
-        except HttpStatusError as exc:
-            raise DiscoveryUnavailable(
-                f"OpenAlex request failed with HTTP {exc.status_code}"
-            ) from None
-        except NetworkTransient:
-            raise NetworkTransient("OpenAlex request is temporarily unavailable") from None
+        payload = self._payload(f"{self.endpoint}?{urlencode(parameters)}")
         candidates = tuple(
-            self._candidate(item, self.endpoint) for item in payload.get("results") or []
+            self._candidate(item, self.endpoint) for item in result_rows(payload, "results")
         )
         meta = payload.get("meta") or {}
         return CandidatePage(
@@ -206,7 +185,7 @@ class OpenAlexClient:
             payload = self._payload(f"{self.endpoint}?{urlencode(parameters)}")
             public_url = f"{self.endpoint}?" + urlencode(
                 [(name, value) for name, value in parameters if name not in {"api_key", "cursor"}])
-            page = [item for item in payload.get("results") or () if isinstance(item, dict)]
+            page = result_rows(payload, "results")
             for item in page:
                 candidate = self._candidate(item, public_url)
                 candidates.append(replace(candidate, provenance={
@@ -256,9 +235,7 @@ class OpenAlexClient:
         public_url = f"{self.endpoint}?" + urlencode(
             [(name, value) for name, value in parameters if name not in {"api_key", "cursor"}])
         candidates = []
-        for item in payload.get("results") or []:
-            if not isinstance(item, dict):
-                continue
+        for item in result_rows(payload, "results"):
             candidate = self._candidate(item, public_url)
             raw = str((item.get("primary_location") or {}).get("raw_source_name") or "")
             candidates.append(replace(candidate, provenance={
@@ -302,7 +279,7 @@ class OpenAlexClient:
              "name": str(item.get("display_name") or ""), "type": item.get("type"),
              "works": item.get("works_count"), "issn": item.get("issn") or [],
              "publisher": item.get("host_organization_name")}
-            for item in payload.get("results") or [] if isinstance(item, dict)
+            for item in result_rows(payload, "results")
         ]
 
     def lookup_dois(self, dois: list[str]) -> tuple[CandidateMetadata, ...]:
@@ -326,28 +303,9 @@ class OpenAlexClient:
             "select": _WORK_SELECT,
             "api_key": self.api_key,
         }
-        query_url = f"{self.endpoint}?{urlencode(parameters)}"
-        try:
-            payload = self.client.get(query_url).json()
-        except RateLimited as exc:
-            raise RateLimited(
-                exc.status_code,
-                self.endpoint,
-                retry_after_seconds=exc.retry_after_seconds,
-            ) from None
-        except HttpStatusError as exc:
-            raise DiscoveryUnavailable(
-                f"OpenAlex request failed with HTTP {exc.status_code}"
-            ) from None
-        except NetworkTransient:
-            raise NetworkTransient("OpenAlex request is temporarily unavailable") from None
-        results = payload.get("results") if isinstance(payload, dict) else None
-        if not isinstance(results, list):
-            return ()
+        payload = self._payload(f"{self.endpoint}?{urlencode(parameters)}")
         by_doi: dict[str, CandidateMetadata] = {}
-        for item in results:
-            if not isinstance(item, dict):
-                continue
+        for item in result_rows(payload, "results"):
             candidate = self._candidate(item, self.endpoint)
             if candidate.doi:
                 by_doi.setdefault(normalize_doi(candidate.doi) or "", candidate)
@@ -376,6 +334,8 @@ class OpenAlexClient:
         if not rows:
             return None
         seed_id = str(rows[0].get("id") or "").rstrip("/").rsplit("/", 1)[-1]
+        if not seed_id:
+            raise ValueError("missing OpenAlex work identifier")
         references = tuple(
             str(value).rstrip("/").rsplit("/", 1)[-1]
             for value in rows[0].get("referenced_works") or ()

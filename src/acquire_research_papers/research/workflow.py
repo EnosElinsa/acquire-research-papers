@@ -11,9 +11,13 @@ from typing import Any
 
 from acquire_research_papers.discovery.contracts import DiscoveryRequest
 from acquire_research_papers.discovery.corpus import CandidateMetadata
-from acquire_research_papers.discovery.coordinator import candidate_identity, merge_candidates
+from acquire_research_papers.discovery.coordinator import (
+    CandidateConflict,
+    candidate_identity,
+    merge_candidates,
+)
 from acquire_research_papers.discovery.providers import matches_query_filters, query_filters
-from acquire_research_papers.discovery.venue_presets import find_preset
+from acquire_research_papers.discovery.venue_presets import find_preset, name_for_issn
 from acquire_research_papers.mineru import MineruCache, MineruResult
 from acquire_research_papers.research.delivery import ResearchDelivery, ResearchDeliveryResult
 from acquire_research_papers.research.evidence import EvidenceRecord
@@ -31,25 +35,29 @@ def _normalized(value: object) -> str:
 
 
 @lru_cache(maxsize=64)
-def _venue_scope(venues: tuple[str, ...]) -> tuple[frozenset[str], frozenset[str]]:
-    """Normalized venue names and ISSNs a research scope accepts.
+def _venue_scope(venues: tuple[str, ...]) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Venue names, ISSNs and titles usable only in the absence of ISSNs.
 
     Each scope entry is an ISSN, a venue name, or a built-in preset's ID, short name, name,
     or alias; a preset entry accepts all of the preset's names and ISSNs.
     """
     names: set[str] = set()
     issns: set[str] = set()
+    fallback_titles: set[str] = set()
     for venue in venues:
         if _ISSN.fullmatch(venue.strip()):
             issns.add(venue.strip().upper())
+            if title := name_for_issn(venue):
+                fallback_titles.add(_normalized(title))
             continue
-        names.add(_normalized(venue))
         preset = find_preset(venue)
+        accepted_names = fallback_titles if preset and preset.issn else names
+        accepted_names.add(_normalized(venue))
         if preset is not None:
-            names.update(_normalized(value) for value in
-                         (preset.name, preset.short_name, *preset.aliases))
+            accepted_names.update(_normalized(value) for value in
+                                  (preset.name, preset.short_name, *preset.aliases))
             issns.update(value.upper() for value in preset.issn)
-    return frozenset(names), frozenset(issns)
+    return frozenset(names), frozenset(issns), frozenset(fallback_titles)
 
 
 @dataclass(frozen=True)
@@ -204,6 +212,10 @@ class ResearchDiscoverer:
     @classmethod
     def _service(cls, function, index: int) -> str:
         provider = cls._provider(function)
+        # Prior versions cached malformed responses as completed searches. Replay
+        # built-in requests once on upgrade, without changing route identifiers.
+        if provider in {"crossref", "openalex", "semantic-scholar"}:
+            return f"{provider}:v2"
         if provider != "graph-provider":
             return provider
         return f"{getattr(function, '__qualname__', type(function).__name__)}:{index}"
@@ -221,14 +233,17 @@ class ResearchDiscoverer:
 
         venues = scope.get("venues")
         if isinstance(venues, (list, tuple)) and venues:
-            names, issns = _venue_scope(tuple(str(venue) for venue in venues))
+            names, issns, fallback_titles = _venue_scope(tuple(str(venue) for venue in venues))
             candidate_issns = {
-                str(value).upper()
+                value.strip().upper()
                 for record in (candidate.provenance, *candidate.source_records)
-                if isinstance(record, Mapping)
-                for value in record.get("issn") or ()
+                if isinstance(record, Mapping) and isinstance(record.get("issn"), (tuple, list))
+                for value in record["issn"]
+                if isinstance(value, str) and _ISSN.fullmatch(value.strip())
             }
-            if _normalized(candidate.venue) not in names and not (candidate_issns & issns):
+            name = _normalized(candidate.venue)
+            if (name not in names and not (candidate_issns & issns)
+                    and (candidate_issns or name not in fallback_titles)):
                 return False
         # Publication type, DOI prefix, and title terms, checked as discover candidates does.
         if not matches_query_filters(candidate, scope_request(scope)):
@@ -305,6 +320,28 @@ class ResearchDiscoverer:
             except Exception as exc:  # recorded by class name only
                 return (), exc
 
+        def merge_results(
+            candidates: Iterable[CandidateMetadata], token: str, seed: str,
+            direction: str, provider: str,
+        ) -> Iterator[tuple[str, CandidateMetadata]]:
+            # A conflict invalidates this request's checkpoint, not its other rows.
+            # Only successfully merged candidates may add query routes or graph edges.
+            conflict = False
+            for candidate in candidates:
+                if not self.in_scope(candidate, research_scope):
+                    continue
+                key = candidate_identity(candidate)
+                try:
+                    discovered[key] = merge_candidates(discovered.get(key), candidate)
+                except CandidateConflict:
+                    conflict = True
+                    continue
+                yield key, candidate
+            if conflict:
+                diagnostics.append(GraphDiagnostic(seed, direction, provider, "CandidateConflict"))
+            else:
+                completed.add(token)
+
         for query in plan.queries:
             pending = []
             for index, searcher in enumerate(self.searchers):
@@ -342,18 +379,17 @@ class ResearchDiscoverer:
                         )
                     )
                     continue
-                completed.add(token)
-                for candidate in searched:
-                    if not self.in_scope(candidate, research_scope):
-                        continue
-                    key = candidate_identity(candidate)
+                for key, _ in merge_results(
+                    searched, token, "", f"search:{query.kind}", self._provider(searcher),
+                ):
                     returned.add(key)
-                    discovered[key] = merge_candidates(discovered.get(key), candidate)
                     passes = query_passes.setdefault(key, [])
                     if query.kind not in passes:
                         passes.append(query.kind)
                     if route not in query_routes.setdefault(key, []):
                         query_routes[key].append(route)
+                if token not in completed:
+                    failed += 1
             pass_yields.append(StepYield(query.kind, len(returned), len(discovered) - previous_count,
                                          failed))
         initially_ranked = sorted(
@@ -423,11 +459,9 @@ class ResearchDiscoverer:
                             )
                         )
                         continue
-                    completed.add(token)
-                    for candidate in expanded:
-                        if not self.in_scope(candidate, research_scope):
-                            continue
-                        key = candidate_identity(candidate)
+                    for key, candidate in merge_results(
+                        expanded, token, seed, direction, self._provider(expander),
+                    ):
                         returned.add(key)
                         provider = self._provider(expander, candidate)
                         path = {
@@ -437,7 +471,6 @@ class ResearchDiscoverer:
                         }
                         if path not in graph_paths.setdefault(key, []):
                             graph_paths[key].append(path)
-                        discovered[key] = merge_candidates(discovered.get(key), candidate)
                         edge = CitationEdge(
                             source_id=seed,
                             target_id=self._paper_id(candidate),
@@ -446,6 +479,8 @@ class ResearchDiscoverer:
                             seed=seed,
                         )
                         edges[edge] = None
+                    if token not in completed:
+                        failed += 1
                 if attempted:
                     frontier_yields.append(StepYield(f"{seed} {direction}", len(returned),
                                                      len(discovered) - previous_count, failed))

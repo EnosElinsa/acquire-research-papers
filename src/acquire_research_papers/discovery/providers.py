@@ -677,7 +677,7 @@ def query_filters(
 
     ``venue_names`` is filled when every ISSN belongs to a built-in journal preset.
     """
-    from acquire_research_papers.discovery.venue_presets import preset_for_issn
+    from acquire_research_papers.discovery.venue_presets import name_for_issn
     types = tuple(dict.fromkeys(value.strip().casefold() for value in publication_types))
     unknown = set(types) - PUBLICATION_TYPE_FILTERS
     if unknown:
@@ -691,8 +691,7 @@ def query_filters(
     terms = tuple(dict.fromkeys(value.strip() for value in title_terms))
     if any(not re.findall(r"\w+", term) for term in terms):
         raise ValueError("--title-term needs at least one word")
-    presets = [preset_for_issn(issn) for issn in normalized_issns]
-    names = (tuple(dict.fromkeys(preset.name for preset in presets if preset is not None))
-             if presets and all(presets) else ())
+    titles = [name_for_issn(issn) for issn in normalized_issns]
+    names = tuple(dict.fromkeys(title for title in titles if title)) if all(titles) else ()
     return QueryFilters(publication_types=types, doi_prefixes=prefixes,
                         issns=normalized_issns, title_terms=terms, venue_names=names)

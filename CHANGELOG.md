@@ -4,6 +4,11 @@ All notable changes to this project are recorded here, newest first. Versions fo
 
 ## Unreleased
 
+- Use `doctor --remote-check` to distinguish HTTP responses, redirects, TLS failures and connection timeouts. Select a public source such as `doi` or `springer` for a single anonymous check. Configure exact direct hosts for Python requests through `network.direct_hosts` or `ARP_DIRECT_HOSTS`. Error messages omit URL paths and queries.
+- Prevent research result files from overwriting runs or inputs. Retry malformed provider responses and conflicting candidates on extension while keeping other valid results. The first extension of an older snapshot rechecks built-in providers.
+- Preserve ISSNs and publication types in research filters, distinguish journal title changes and avoid adding duplicate Crossref source records on replay.
+- Keep ambiguous manual downloads unassigned for the entire queue session. Observe a repeated DOI only once per library scan and check each target separately. Recognize a chapter DOI stored in an original BibTeX key when the identity is independently confirmed.
+
 - Compare consecutive research snapshots offline with `arp compare research --run run-1 --run run-2`. Repeat `--run` for each extension. The report separates papers entering and leaving the ranking, changes to retained papers, search routes, sources and saturation signals. New extensions bind the parent's discovery files, and earlier extensions explicitly report limited lineage.
 - Research commands on macOS use one writer lock for case and Unicode normalization variants of a run path.
 - On POSIX, library backups, restored copies and copies made without hard links now start with owner-only permissions, matching staged files.

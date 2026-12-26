@@ -36,12 +36,15 @@ delivery:
         research_workflow=ResearchWorkflow(discoverer=lambda _: []),
     )
     output = tmp_path / "research-output"
+    external = tmp_path / "result.json"
     exit_code = run_cli(
-        ["discover", "research", "--brief", str(brief), "--output", str(output)],
+        ["discover", "research", "--brief", str(brief), "--output", str(output),
+         "--result-file", str(external)],
         application=application,
     )
     payload = json.loads(capsys.readouterr().out)
     assert exit_code == 0
+    assert json.loads(external.read_bytes()) == payload
     assert payload["status"] == "review_required"
     # direct, mechanism-decomposition, falsification; core-terms repeats the decomposition.
     assert payload["query_passes"] == 3
@@ -214,3 +217,32 @@ analysis:
     assert payload["evidence_map"] is None
     assert payload["claim_coverage"] is None
     assert payload["pending_review"] is None
+
+
+def test_research_result_file_must_not_overwrite_inputs_or_snapshots(tmp_path, capsys):
+    root = tmp_path / "run"
+    manifest = root / "research-run.json"
+    outside = tmp_path / "external.json"
+    discover = ["discover", "research", "--brief", str(outside)]
+    command = [*discover, "--output", str(root)]
+    outside.write_bytes(b"invalid-input")
+    assert run_cli([*command, "--result-file", str(manifest)]) == 64
+    assert "--result-file" in json.loads(capsys.readouterr().out)["message"]
+    assert not root.exists()
+    root.mkdir()
+    manifest.write_bytes(b"frozen")
+    cases = [
+        (command, manifest), (command, outside),
+        ([*discover, "--extend", str(root)], manifest),
+        ([*discover, "--extend", str(root), "--output", str(tmp_path / "new")], manifest),
+        (["acquire", "research", "--run", str(root)], manifest),
+    ]
+    for phase, flag in [("review", "--decisions"), ("evidence", "--records")]:
+        args = [phase, "research", "--run", str(root), flag, str(outside)]
+        cases.extend([(args, outside), (args, manifest)])
+    for args, target in cases:
+        assert run_cli([*args, "--result-file", str(target)]) == 64
+        error = json.loads(capsys.readouterr().out)
+        assert error["error_code"] == "invalid_input" and "--result-file" in error["message"]
+        assert manifest.read_bytes() == b"frozen" and outside.read_bytes() == b"invalid-input"
+    assert list(root.iterdir()) == [manifest]

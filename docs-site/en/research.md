@@ -11,7 +11,9 @@ The intended skill workflow uses four complementary passes:
 3. **Citation expansion:** inspect backward references, forward citations, Related Work, and graph-nearest papers from strong seeds.
 4. **Falsification:** actively search for earlier, equivalent, or counterexample work that could invalidate the proposed gap.
 
-`discover research` turns the brief into keyword searches that contain only the brief's own terms: the question with its scenario and mechanism, all dimensions together, the mechanism and scenario alone, and the problem without the proposed mechanism (falsification). Each entry of the brief's `queries` and `synonyms` adds a search. Citation expansion runs through the citation graph rather than as a keyword search. `analysis.rows_per_query` and `analysis.max_candidates` set the results per search and the candidates kept, and `scope.venues` accepts venue names, ISSNs, and preset names such as `T-RO`. `scope.publication_types: [review]`, `scope.doi_prefixes`, and `scope.title_terms` filter as `discover candidates` does. Each source applies the years, DOI prefixes, and journals itself, so its results are in scope.
+`discover research` turns the brief into keyword searches that contain only the brief's own terms: the question with its scenario and mechanism, all dimensions together, the mechanism and scenario alone, and the problem without the proposed mechanism (falsification). Each entry of the brief's `queries` and `synonyms` adds a search. Citation expansion runs through the citation graph rather than as a keyword search. `analysis.max_candidates` limits the candidates kept. `scope.venues` accepts venue names, ISSNs, and preset names such as `T-RO`. `scope.publication_types: [review]`, `scope.doi_prefixes`, and `scope.title_terms` filter as `discover candidates` does.
+
+`analysis.rows_per_query` limits what each source returns for a query. Local filtering and deduplication can leave fewer candidates. Crossref and Semantic Scholar use a year range, while OpenAlex can select individual years. Only Crossref applies DOI prefixes remotely. Journal filtering depends on the source and the available ISSNs or names. The CLI checks the scope again for keyword results and citation neighbors. For a specific ISSN, the known journal title can substitute only when the record has no ISSN.
 
 Title and abstract are enough to nominate and triage candidates. A claim that a paper directly supports, contradicts, or already solves a research question requires a full-text read with a section or page and a short excerpt. Gap conclusions must be bounded to the searched scope and name the closest counterexamples.
 
@@ -45,7 +47,7 @@ Act on the signals before review:
 | `citation_frontier_growing` | The last citation-graph step still added that many new papers | Raise `analysis.graph_seed_limit` or `analysis.graph_neighbors_per_direction` |
 | `seeds_not_expanded` | Candidate seeds were skipped by the seed limit | Raise `analysis.graph_seed_limit` |
 | `candidate_limit_reached` | The candidate list hit its maximum; lower-ranked papers were cut | Review the ranking or narrow the brief |
-| `provider_failures` | A search or graph provider failed | Rerun later; its results are missing |
+| `provider_failures` | A request failed, returned invalid data or had conflicting records | Check the diagnostics and extend the run to retry. Valid rows can remain available |
 | `no_recent_work` / `no_earlier_work` | No candidate falls in the last three scope years, or every candidate does | Add current or older terminology and venues |
 | `no_candidates` | No paper matched | Check the scope, terms and provider diagnostics before review |
 | `graph_unavailable` | No provider was available for the requested seeds | Check the citation provider configuration |
@@ -68,6 +70,8 @@ An extension rechecks the old candidates against the new scope, merges the resul
 
 The CLI reuses successful requests with matching provider, scope, terms or graph direction and depth. It retries failed requests and repeats searches after empty or truncated snapshots. Older runs without verified request history can supply candidates only. Growth signals carry over when the scope is unchanged and the corresponding steps yield no new measurements. Step counts describe this extension.
 
+The development CLI retries built-in requests once when extending an older snapshot that may have cached malformed responses. An explicit empty list is a valid response. Conflicting records are skipped while other results from the request are kept. Save `--result-file` outside the input and output runs and separately from the brief, decisions and evidence files, including on errors.
+
 Keep the PDF, parsed Markdown and review files available. Evidence import checks both files on disk and requires one full-text entry per selected paper. Later imports also verify the evidence manifest and previously validated reviews. If a parse has expired, run `acquire research` again and review any changed text before importing evidence.
 
 ## Compare searches {#compare-searches}
@@ -80,7 +84,7 @@ arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.j
 
 Comparison reads local discovery files only. The optional result file must be outside all input directories. The command prints JSON. Each entry in `steps` describes one transition, so a paper that leaves in round two and returns in round three appears in both transitions.
 
-- Read `counts` first. `added` and `removed` count candidate IDs entering or leaving the saved ranking. A removal can reflect `outside_scope` or `dropped_by_limit`. A newly assigned DOI can change an ID.
+- Read `counts` first. `added` and `removed` count candidate IDs entering or leaving the saved ranking. A removal can reflect `outside_scope` or `dropped_by_limit`. A newly assigned DOI can change an ID. If a previous record falls outside the new scope and fresh metadata brings back the same DOI, `follow_up` counts a filtered record and an addition. Comparison counts one retained ID.
 - For retained papers, inspect `changed` for one-based `before_rank` and `after_rank`, changed metadata fields, added or removed sources, keyword queries and graph paths. Counts for these changes overlap. A move from rank 5 to 2 with a new query counts once in `reranked` and once in `routes_changed`.
 - Compare `signals_before` and `signals_after` to check limits and provider failures. A missing verified record gives `null`. Pass names or route IDs without verified query text set `limited_route_detail`.
 

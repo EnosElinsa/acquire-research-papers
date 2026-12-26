@@ -4,11 +4,11 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from typing import Any
 from urllib.parse import quote, urlencode
 
 from acquire_research_papers.discovery.contracts import CandidateMetadata, DiscoveryRequest
+from acquire_research_papers.discovery.responses import result_rows
 from acquire_research_papers.http import RateLimited, SafeHttpClient
 from acquire_research_papers.models import normalize_doi
 
@@ -128,6 +128,7 @@ class SemanticScholarClient:
             provenance={
                 "source": "semantic-scholar",
                 "record_url": str(item.get("url") or ""),
+                "publication_types": [str(value) for value in publication_types],
                 **({"query_url": query_url} if query_url else {}),
             },
         )
@@ -153,7 +154,8 @@ class SemanticScholarClient:
             lambda: self.client.post_json(url, payload, headers=headers),
             endpoint=self.endpoint,
         )
-        return tuple(self._candidate(item) for item in response.json().get("recommendedPapers") or [])
+        return tuple(self._candidate(item)
+                     for item in result_rows(response.json(), "recommendedPapers"))
 
     def corpus_searcher(self, query: str, rows: int) -> tuple[CandidateMetadata, ...]:
         fields = (
@@ -166,13 +168,9 @@ class SemanticScholarClient:
             "fields": fields,
         }
         query_url = f"{self.search_endpoint}?{urlencode(parameters)}"
-        headers = {"x-api-key": self.api_key} if self.api_key else None
-        payload = self._request(
-            lambda: self.client.get(query_url, headers=headers),
-            endpoint=self.search_endpoint,
-        ).json()
+        payload = self._get_json(query_url, self.search_endpoint)
         return tuple(
-            self._candidate(item, query_url) for item in payload.get("data") or ()
+            self._candidate(item, query_url) for item in result_rows(payload, "data")
         )
 
     def filtered_search(
@@ -192,8 +190,7 @@ class SemanticScholarClient:
             **self._scope_parameters(request)}
         query_url = f"{self.search_endpoint}?{urlencode(parameters)}"
         payload = self._get_json(query_url, self.search_endpoint)
-        return tuple(self._typed(item, query_url) for item in payload.get("data") or ()
-                     if isinstance(item, dict))
+        return tuple(self._candidate(item, query_url) for item in result_rows(payload, "data"))
 
     @staticmethod
     def _scope_parameters(request: DiscoveryRequest) -> dict[str, str]:
@@ -210,14 +207,9 @@ class SemanticScholarClient:
         headers = {"x-api-key": self.api_key} if self.api_key else None
         payload = self._request(lambda: self.client.get(url, headers=headers),
                                 endpoint=endpoint).json()
-        return payload if isinstance(payload, dict) else {}
-
-    def _typed(self, item: dict[str, Any], query_url: str) -> CandidateMetadata:
-        candidate = self._candidate(item, query_url)
-        return replace(candidate, provenance={
-            **candidate.provenance,
-            "publication_types": [str(value) for value in item.get("publicationTypes") or ()],
-        })
+        if not isinstance(payload, dict):
+            raise ValueError("unexpected Semantic Scholar response")
+        return payload
 
     def bulk_search(
         self, query: str, rows: int, request: DiscoveryRequest, *, max_pages: int = 3,
@@ -242,8 +234,8 @@ class SemanticScholarClient:
             page_parameters = {**parameters, **({"token": token} if token else {})}
             query_url = f"{endpoint}?{urlencode(parameters)}"
             payload = self._get_json(f"{endpoint}?{urlencode(page_parameters)}", endpoint)
-            candidates.extend(self._typed(item, query_url) for item in payload.get("data") or ()
-                              if isinstance(item, dict) and item.get("paperId"))
+            candidates.extend(self._candidate(item, query_url)
+                              for item in result_rows(payload, "data") if item.get("paperId"))
             token = str(payload.get("token") or "")
             if len(candidates) >= wanted or not token:
                 break
@@ -266,8 +258,12 @@ class SemanticScholarClient:
             ),
             endpoint=self.batch_endpoint,
         ).json()
-        if not isinstance(payload, list):
-            return ()
+        # A null in a DOI batch represents a paper the service could not identify.
+        if not isinstance(payload, list) or any(
+            item is not None and (not isinstance(item, dict) or item.get("error"))
+            for item in payload
+        ):
+            raise ValueError("unexpected Semantic Scholar batch response")
         return tuple(
             self._candidate(item)
             for item in payload
@@ -315,15 +311,16 @@ class SemanticScholarClient:
             f"{self.graph_endpoint}/{quote(identifier, safe=':')}/{direction}"
         )
         query_url = f"{relation_endpoint}?{urlencode({'limit': max(1, min(limit, 1000)), 'fields': fields})}"
-        headers = {"x-api-key": self.api_key} if self.api_key else None
-        payload = self._request(
-            lambda: self.client.get(query_url, headers=headers),
-            endpoint=relation_endpoint,
-        ).json()
-        return tuple(
-            self._candidate(paper)
-            for row in payload.get("data") or ()
-            if isinstance(row, dict)
-            and isinstance((paper := row.get(relation_key)), dict)
-            and paper.get("paperId")
-        )
+        payload = self._get_json(query_url, relation_endpoint)
+        candidates = []
+        for row in result_rows(payload, "data"):
+            if relation_key not in row:
+                raise ValueError("missing Semantic Scholar relation")
+            paper = row[relation_key]
+            if paper is None:
+                continue
+            if not isinstance(paper, dict) or paper.get("error"):
+                raise ValueError("unexpected Semantic Scholar relation")
+            if paper.get("paperId"):
+                candidates.append(self._candidate(paper))
+        return tuple(candidates)
