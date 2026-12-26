@@ -21,6 +21,19 @@ arp library apply --plan <plan.json> --rollback
 
 请保留计划和论文库内的 `.arp-backups` 备份。执行前会检查全部来源和目标。回滚前会预检整份计划，发现后续编辑或备份损坏时会停止，避免覆盖改动。请处理报告中的冲突后再重试。Linux 和 macOS 上新建的备份和恢复副本默认只允许所有者读写，共享前请检查权限。
 
+## 离线预估论文库更新 {#preview-library}
+
+**仅开发版支持。** 暂存更新前，可以先估算需要获取的论文数量。第一条命令只读本地文件，第二条还会读取你提供的、以 DOI 为键的元数据。
+
+```text
+arp library update papers --preview
+arp library update papers --preview --metadata evidence.json --result-file reports/updates.json
+```
+
+`summary.fetch_dois` 统计去重后的请求数，`fetch_copies` 统计受影响的本地副本数。例如，同一 DOI 的两份记录都缺 PDF，只需请求一次。`requests` 按 DOI 汇总，`items` 逐项说明原因。`review` 表示身份需要复核，包括 DOI 缺失或格式错误。`unknown` 表示版本证据不足。只有引文卷期信息符合要求，且 PDF 与标为 `publisher_metadata` 的证据中的 `pdf_sha256` 一致，才会计入 `verified`。只给独立核实过的出版社证据加这个标记。
+
+预览不写审计报告、不暂存文件，也不生成计划。另存的结果文件和后台任务目录应放在论文库之外。准备暂存更新时，去掉 `--preview`，改用 `--output staging` 并沿用相同的元数据。省略 `--metadata` 时，普通更新和 `--verify-only` 可能联网查询元数据。执行计划前，可以把已生成的 `staging/plan.json` 与[冻结选集获取预览](acquisition.md#preview-acquisition)对照。
+
 ## 作者论文
 
 ```text

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from acquire_research_papers.author_discovery import discover_author
 from acquire_research_papers.library import (
-    apply_plan, audit_library, import_library, organize_library, update_library,
+    apply_plan, audit_library, import_library, organize_library, preview_library_update, update_library,
 )
 from acquire_research_papers.library.metadata import read_json
 
@@ -16,8 +16,14 @@ def register(subparsers) -> None:
     for name in ("audit", "update", "import", "organize"):
         command = modes.add_parser(name)
         command.add_argument("directory", type=Path)
-        command.add_argument("--output", type=Path, required=True,
-                             help="report directory, or plan.json path for import/organize")
+        if name == "update":
+            target = command.add_mutually_exclusive_group(required=True)
+            target.add_argument("--output", type=Path, help="directory for reports and staged changes")
+            target.add_argument("--preview", action="store_true",
+                                help="estimate update requests offline without writing or fetching files")
+        else:
+            command.add_argument("--output", type=Path, required=True,
+                                 help="report directory, or plan.json path for import/organize")
         command.add_argument("--metadata", type=Path, help="offline DOI-to-official-metadata JSON evidence")
         if name == "audit":
             command.add_argument("--export-csv", action="store_true")
@@ -28,7 +34,7 @@ def register(subparsers) -> None:
         if name == "update":
             command.add_argument("--verify-only", action="store_true")
             command.add_argument("--watch", type=Path, help="observe user-downloaded official pairs")
-            command.add_argument("--timeout", type=float, default=0, help="bounded watch time, 0–300 seconds")
+            command.add_argument("--timeout", type=float, help="bounded watch time, 0–300 seconds")
     apply = modes.add_parser("apply", help="apply or rollback a reviewed hash-bound plan")
     apply.add_argument("plan", type=Path, nargs="?")
     apply.add_argument("--plan", dest="plan_option", type=Path)
@@ -56,13 +62,17 @@ def dispatch(args, *, application=None) -> dict | None:
             raise ValueError("provide one plan path using --plan or the positional argument")
         return apply_plan(path, rollback=args.rollback)
     metadata = read_json(args.metadata) if args.metadata else None
-    if metadata is not None and not isinstance(metadata, dict):
+    if args.metadata is not None and not isinstance(metadata, dict):
         raise ValueError("metadata evidence must be a DOI-to-record object")
     if mode == "audit":
         return audit_library(args.directory, metadata=metadata, output=args.output, export_csv=args.export_csv)
     if mode == "update":
+        if args.preview:
+            if args.verify_only or args.watch is not None or args.timeout is not None:
+                raise ValueError("--preview cannot be combined with --verify-only, --watch or --timeout")
+            return preview_library_update(args.directory, metadata=metadata)
         return update_library(args.directory, metadata=metadata, output=args.output,
-            application=application, verify_only=args.verify_only, watch=args.watch, timeout=args.timeout)
+            application=application, verify_only=args.verify_only, watch=args.watch, timeout=args.timeout or 0)
     if mode == "organize":
         return organize_library(args.directory, metadata=metadata, output=args.output)
     if mode == "import":

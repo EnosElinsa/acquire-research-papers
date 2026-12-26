@@ -134,7 +134,7 @@ Two pending states are expected:
 
 An inaccessible paper stays in the frozen selection and is written to `manual-download.csv`; a transient failure goes to `retryable-downloads.csv`. Reruns resume from checkpoints. See [corpus discovery](https://enoselinsa.github.io/acquire-research-papers/corpus/) and [acquisition](https://enoselinsa.github.io/acquire-research-papers/acquisition/).
 
-In the development build, [reuse verified files in a new selection](https://enoselinsa.github.io/acquire-research-papers/acquisition/#reuse-delivery) with `--reuse-from` and `--reuse-selection`. Before a large IEEE batch, [check one paper](https://enoselinsa.github.io/acquire-research-papers/ieee/#check-one-paper) with your institution profile.
+In the development build, use `--preview` to [estimate library updates](https://enoselinsa.github.io/acquire-research-papers/library-and-authors/#preview-library) or [inspect a batch before downloading](https://enoselinsa.github.io/acquire-research-papers/acquisition/#preview-acquisition). You can [reuse verified files in a new selection](https://enoselinsa.github.io/acquire-research-papers/acquisition/#reuse-delivery) with `--reuse-from` and `--reuse-selection`. Before a large IEEE batch, [check one paper](https://enoselinsa.github.io/acquire-research-papers/ieee/#check-one-paper) with your institution profile.
 
 ## How literature research actually works
 

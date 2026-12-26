@@ -21,6 +21,19 @@ Audits distinguish journal issues from article numbers and compare page ranges a
 
 Keep the plan and `.arp-backups` together with the library. Apply checks all sources and destinations before changing files. Rollback checks the entire plan first and refuses to overwrite later edits or restore damaged backups. Resolve the reported conflict before retrying. On POSIX, new backup and restored copies use owner-only permissions. Review permissions before sharing the result.
 
+## Estimate updates offline {#preview-library}
+
+**Development build only.** Preview the library before deciding which files to stage. The first command uses only local files. The second also reads DOI-keyed evidence you supply.
+
+```text
+arp library update papers --preview
+arp library update papers --preview --metadata evidence.json --result-file reports/updates.json
+```
+
+`summary.fetch_dois` counts distinct requests. `fetch_copies` counts affected local copies. For example, two missing PDFs for the same DOI need one request. Check `requests` for the per-DOI breakdown and `items` for the reasons. `review` means identity needs attention, including a missing or invalid DOI. `unknown` means version evidence is insufficient. `verified` requires current citation placement and a matching `pdf_sha256` from evidence labeled `publisher_metadata`. Use that label only for independently verified publisher evidence.
+
+Preview writes no audit, staging files or plan. Keep explicit result files and job directories outside the library. To stage replacements, drop `--preview` and provide `--output staging`. Pass the same evidence for a comparable estimate. Ordinary updates and `--verify-only` can look up metadata online when `--metadata` is omitted. You can compare a saved `staging/plan.json` with a [frozen acquisition preview](acquisition.md#preview-acquisition) before applying it.
+
 ## Author bibliographies
 
 ```text

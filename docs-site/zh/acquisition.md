@@ -41,6 +41,31 @@ arp acquire corpus --selection review-2/selection-manifest.json --output deliver
 
 第一轮若曾中断，请先续跑到结束。若 PDF 无法读出标题或需要核对的 DOI，或文件未通过校验，请检查原件，也可以同时去掉两个复用选项，按正常流程获取。复制完成后，新目录中已核验的文件可以独立使用。
 
+## 离线预览本批任务 {#preview-acquisition}
+
+**仅开发版支持。** 给 `acquire corpus` 或 `acquire selection` 加上 `--preview`，就能预览首次获取或断点续跑。命令只读选集和已有交付，不启动浏览器、不联系出版社，也不会创建输出目录或改写账本。
+
+```text
+arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json
+```
+
+`counts` 汇总各类数量，`items` 按选集顺序列出原因和目标路径。每篇论文只归入一类。
+
+| 动作 | 正式执行时的处理方式 |
+| --- | --- |
+| `keep` | 保留与当前账本核验一致的交付。 |
+| `adopt` | 将核验通过的本地文件补记到账本，例如人工下载的论文。 |
+| `copy` | 从旧交付复制已经核验的文件。 |
+| `acquire` | 排入获取队列。主机暂停或访问权限仍可能影响下载。 |
+| `defer` | 根据 `--defer-host` 转入人工队列。 |
+| `not_retried` | 保留此前的拒绝记录。加 `--retry-manual` 可重新尝试。 |
+
+`removed` 列出本轮移出选集的论文，旧目录仍保留原件。`quarantine: true` 表示正式执行时会移走上次中断留下的文件。若绑定关系、文件或哈希有冲突，请先处理报错。
+
+已有[论文库计划](library-and-authors.md#preview-library)时，可加 `--library-plan staging/plan.json` 对照 DOI。程序校验计划格式和摘要。`matched_papers` 按匹配的 DOI 去重，`matched_actions` 统计相关文件操作数。匹配计划不会触发复制，也不代表暂存文件已核验。
+
+如需保存 JSON，使用 `--result-file reports/batch.json`，将报告放在检查范围之外。预览时请省略 `--run`。正式执行时移除 `--preview` 和 `--library-plan`。预览不会预留路径，实际执行会重新检查文件。
+
 ## 主机、节奏与暂停
 
 批量下载最多同时联系四个出版社主机（`--parallel-hosts N`；设为 `1` 恢复逐篇下载），每个主机仍一次只处理一篇论文。同一主机的请求会间隔进行；按 robots.txt 要求，www.usenix.org 的请求间隔 10 秒。遇到 HTTP 429、连续三次临时失败或机构登录失败后，该主机在本次运行剩余部分暂停。同一次运行中的 IEEE 论文共用一个专用浏览器，机构登录只需完成一次。

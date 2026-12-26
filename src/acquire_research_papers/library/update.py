@@ -6,15 +6,71 @@ import math
 import re
 import shutil
 import time
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from acquire_research_papers.models import normalize_doi
+from acquire_research_papers.models import doi_reference, normalize_doi
 
 from .audit import audit_library, pdf_evidence, read_bib, scan_library, write_csv
 from .metadata import digest, page_range_key, write_json
 from .plans import save_plan
+
+
+def _update_action(item: dict) -> tuple[str, str]:
+    """Return the update decision and its basis for one audited library copy."""
+    if item["status"] == "ambiguous":
+        return "review", "ambiguous_identity"
+    if not item.get("doi"):
+        return "review", "missing_doi"
+    if not doi_reference(item["doi"]):
+        return "review", "invalid_doi"
+    if item["status"] in {"missing_pdf", "missing_bib", "invalid_pdf"}:
+        return "fetch", item["status"]
+    if item.get("publication_status") in {"outdated", "possible_update"}:
+        return "fetch", item["publication_status"]
+    if (item.get("publication_status") == "current"
+            and item.get("local_version", {}).get("pdf") == "publisher_bytes_match"):
+        return "verified", "citation_and_pdf_match"
+    if item.get("metadata_error"):
+        return "unknown", "metadata_error"
+    if not item.get("official"):
+        return "unknown", "no_metadata"
+    if item.get("citation_status") == "current":
+        return "unknown", "pdf_unverified"
+    return "unknown", "insufficient_evidence"
+
+
+def preview_library_update(directory: Path | str, *, metadata: dict | None = None) -> dict:
+    """Estimate requests using local evidence without fetching, staging or writing an audit."""
+    if metadata is not None and (not isinstance(metadata, dict)
+                                 or any(not isinstance(record, dict) for record in metadata.values())):
+        raise ValueError("metadata evidence must map DOIs to records")
+    # An empty evidence map suppresses the audit's default online metadata lookup.
+    report = audit_library(directory, metadata={} if metadata is None else metadata)
+    items = []
+    requests: Counter[str] = Counter()
+    counts: Counter[str] = Counter()
+    for item in report["items"]:
+        action, reason = _update_action(item)
+        counts[action] += 1
+        if action == "fetch":
+            requests[item["doi"]] += 1
+        items.append({
+            "doi": item["doi"], "pdf": item.get("pdf"), "bib": item.get("bib"),
+            "status": item["status"], "publication_status": item["publication_status"],
+            "citation_status": item["citation_status"], "pdf_version": item["local_version"]["pdf"],
+            "action": action, "reason": reason,
+        })
+    return {
+        "status": "preview", "root": report["root"],
+        "metadata_source": "provided" if metadata is not None else "none",
+        "summary": {"total": len(items), "fetch_dois": len(requests), "fetch_copies": counts["fetch"],
+                    "review": counts["review"], "unknown": counts["unknown"], "verified": counts["verified"]},
+        "requests": [{"doi": doi, "copies": copies} for doi, copies in requests.items()],
+        "items": items,
+    }
 
 
 def update_library(directory: Path | str, *, output: Path | str, application: Any = None,
@@ -47,9 +103,7 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
         result = {"status": "verified", "audit": str(output / "audit.json"), "items": report["items"]}
         write_json(output / "update.json", result)
         return result
-    candidates = [item for item in report["items"] if item.get("doi") and item["status"] != "ambiguous" and (
-        item.get("publication_status") in {"outdated", "possible_update"}
-        or item["status"] in {"missing_pdf", "missing_bib", "invalid_pdf"})]
+    candidates = [item for item in report["items"] if _update_action(item)[0] == "fetch"]
     official_by_doi = {item["doi"]: item.get("official", {}) for item in candidates}
 
     def stage_provenance(pair: dict, doi: str, destination: Path) -> dict:

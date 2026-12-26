@@ -4,6 +4,10 @@ All notable changes to this project are recorded here, newest first. Versions fo
 
 ## Unreleased
 
+- Preview `acquire corpus` and `acquire selection` offline with `--preview`. Reuse the same decisions during execution and detect batch path conflicts before copying papers. Optionally compare DOIs with a saved `--library-plan`.
+- Estimate distinct update requests and affected local copies with `library update --preview`. Skip malformed DOI requests and require a publisher evidence label for PDF hash verification.
+- Count provenance sources consistently despite surrounding whitespace. Exercise research ranking limits, tied scores and empty results with a third synthetic topic.
+
 - Reuse verified papers from a finished acquisition across frozen selections with `--reuse-from` and `--reuse-selection`. Preserve raw files, track copies across interruptions, protect custom delivery paths and reject partial DOI matches in PDFs.
 - Check the requested DOI or IEEE document number in named-profile diagnostics. Return specific retry or follow-up guidance without including raw browser errors in the report or history.
 

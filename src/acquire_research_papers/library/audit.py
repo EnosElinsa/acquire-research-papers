@@ -12,7 +12,7 @@ from typing import Any
 from pypdf import PdfReader
 
 from acquire_research_papers.bibliography import decode_bibtex_bytes, parse_bibtex
-from acquire_research_papers.models import normalize_doi
+from acquire_research_papers.models import doi_reference, normalize_doi
 from .metadata import OfficialMetadataClient, clean, compare_publication, digest, read_json, write_json
 
 DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"{}]+", re.IGNORECASE)
@@ -264,7 +264,7 @@ def audit_library(directory: Path | str, *, metadata: dict | None = None,
     for item in report["items"]:
         doi = item.get("doi")
         official: dict[str, Any] | None = None
-        if doi:
+        if doi and doi_reference(doi):
             if doi not in cache:
                 try:
                     value = metadata.get(doi) if metadata is not None else provider.lookup(doi)
@@ -283,7 +283,7 @@ def audit_library(directory: Path | str, *, metadata: dict | None = None,
         evidence = item.get("pdf_evidence", {})
         pdf_version = "early_access" if evidence.get("early_access") else "requires_verification"
         if (official and official.get("pdf_sha256") and item.get("pdf_sha256")
-                == official["pdf_sha256"] and official.get("evidence_kind") != "discovery_registry"):
+                == official["pdf_sha256"] and official.get("evidence_kind") == "publisher_metadata"):
             pdf_version = "publisher_bytes_match"
         item["local_version"] = {"pdf": pdf_version, "citation": item.get("local", {}),
                                  "metadata_verification": "publisher_metadata" if official and

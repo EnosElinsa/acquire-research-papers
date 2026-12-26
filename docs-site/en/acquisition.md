@@ -41,6 +41,31 @@ The first run must have finished with `delivered` or `partial` status. Leave its
 
 If the first run was interrupted, resume it first. If a retained PDF lacks a readable title or required DOI, or a file fails verification, check the original files or omit **both** reuse options to acquire normally. Once copied, verified files in the new directory can be used independently.
 
+## Preview a batch offline {#preview-acquisition}
+
+**Development build only.** Add `--preview` to `acquire corpus` or `acquire selection` to check a new delivery or a rerun. The command reads the selection and checks any existing output without starting a browser, contacting a publisher, creating the output or changing its ledger.
+
+```text
+arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json
+```
+
+Read `counts` for the batch and `items` for each paper's reason and target paths. Each selected paper has one action.
+
+| Action | What the next run would do |
+| --- | --- |
+| `keep` | Keep a delivery verified against the current ledger. |
+| `adopt` | Record a verified local pair, for example after a manual download. |
+| `copy` | Copy a verified pair from the previous delivery. |
+| `acquire` | Queue the paper for acquisition. Host pauses or access restrictions can still prevent a download. |
+| `defer` | Send the paper to the manual queue because of `--defer-host`. |
+| `not_retried` | Retain an earlier access refusal. Use `--retry-manual` to reconsider it. |
+
+`removed` lists papers left out of the new selection. They stay in the old directory. `quarantine: true` marks interrupted files that an actual run would move aside. If a binding, file or hash conflicts, resolve the error before continuing.
+
+Optionally add `--library-plan staging/plan.json` to compare DOIs with an existing [library plan](library-and-authors.md#preview-library). The check covers the plan format and digest. `matched_papers` counts distinct matching DOIs and `matched_actions` counts their file operations. A match alone never triggers a copy or verifies a staged file.
+
+For a JSON report, use `--result-file reports/batch.json` outside the inspected directories. Omit `--run` during preview. To proceed, remove `--preview` and `--library-plan`. The command will check the files again. The preview reserves no paths.
+
 ## Hosts, pacing, and pauses
 
 A batch contacts up to four publisher hosts at the same time (`--parallel-hosts N`; `1` restores one paper at a time), and each host still gets one paper at a time. Requests to one host are spaced; www.usenix.org gets 10 s between requests, as its robots.txt asks. A host is paused for the rest of the run after HTTP 429, three consecutive transient failures, or an institution login failure. IEEE papers of one run share a single dedicated browser, so an institutional login is reused.

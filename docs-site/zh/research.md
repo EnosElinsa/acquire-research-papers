@@ -151,7 +151,7 @@ arp compare research --run run-1 --run run-2 --labels labels.json --result-file 
 - `evaluation.relevant_seen` 统计所有输入排名中出现过的相关论文，跨轮去重。`never_seen` 表示从未进入排名的相关论文数。`query_trends.queries[].rounds[].evaluation` 只统计本轮由该查询最先发现且进入排名的论文。没有归属记录、检索失败或全部复用时显示 `null`，仍可评估整轮排名。
 - 加上 `--include-review` 可在选集冻结后评估 `selection`。`review_comparison` 只对既有明确评审决定又有独立标注的论文计算分歧率。不加该选项时命令不读取评审。
 
-[两组合成回归样例](https://github.com/EnosElinsa/acquire-research-papers/blob/main/tests/integration/test_research_quality_cases.py)分别展示了固定排名上限时相关论文被挤出、重试后找回相关论文的情况。指标只适用于所给标注集，不能外推到全部文献。
+[三组合成回归样例](https://github.com/EnosElinsa/acquire-research-papers/blob/main/tests/integration/test_research_quality_cases.py)覆盖固定排名上限时相关论文被挤出、重试找回相关论文，以及调整 `max_candidates` 后的排名变化。森林测绘样例还检查了同分和重复 DOI。若标注中有相关论文，但排名为空，召回率为零，精确率无定义。指标只适用于所给标注集，不能外推到全部文献。
 
 开发版遇到异常检索或引文结果时，会保留同批有效记录，扩展时重试受影响的请求。空快照或被截断的快照不会阻止重试。若怀疑旧版曾将错误记为成功，请去掉 `--extend`，换新目录重新检索。
 

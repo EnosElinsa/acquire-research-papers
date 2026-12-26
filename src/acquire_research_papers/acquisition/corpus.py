@@ -30,7 +30,7 @@ from acquire_research_papers.acquisition.router import canonical_landing_url, do
 from acquire_research_papers.models import DOI_HOSTS, normalize_doi
 from acquire_research_papers.paths import inside_directories, resolve_path
 from acquire_research_papers.resolver import AmbiguousInput
-from acquire_research_papers.run_context import RunContext, RunLocked, lock_state
+from acquire_research_papers.run_context import LOCK_FILE, RunContext, RunLocked, lock_state
 from acquire_research_papers.selection import SelectionRecord, SelectionStore
 
 
@@ -186,18 +186,30 @@ def _expected_paths(record: SelectionRecord, root: Path) -> dict[str, Path]:
 def _check_reservations(selection: SelectionStore, destination: Path) -> None:
     """A valid file hash alone does not guarantee disjoint delivery targets."""
     seen_ids: set[str] = set()
-    managed = (*SOURCE_FILES, MANUAL_PAGE, "manual-download.csv", "retryable-downloads.csv",
-               "paper-manifest.csv", ".arp-acquisition", INTERRUPTED_DIRECTORY,
-               ".arp-run.lock", "run-context.json")
+    files = (*SOURCE_FILES, MANUAL_PAGE, "manual-download.csv", "retryable-downloads.csv",
+             "paper-manifest.csv", LOCK_FILE, "run-context.json")
+    managed = {*files, ".arp-acquisition", INTERRUPTED_DIRECTORY}
+    for name in files:
+        if (destination / name).is_dir() or (destination / name).is_symlink():
+            raise ValueError("a directory or link occupies a reserved acquisition file")
     seen_paths: set[str] = set()
+    folders: set[str] = set()
     for record in selection.records:
         if record.selection_id in seen_ids:
             raise ValueError("duplicate selected paper identity")
         seen_ids.add(record.selection_id)
         for path in _expected_paths(record, destination).values():
-            key = str(path).casefold()
-            if key in seen_paths or path.relative_to(destination).parts[0].casefold() in managed:
+            relative = path.relative_to(destination)
+            key = str(relative).casefold()
+            if key in seen_paths or key in folders or relative.parts[0].casefold() in managed:
                 raise ValueError("delivery layout contains a path collision")
+            for parent in relative.parents:
+                folder = str(parent).casefold()
+                if folder in folders or parent == Path("."):
+                    break
+                if folder in seen_paths or (destination / parent).is_file():
+                    raise ValueError("a file occupies a reserved delivery directory")
+                folders.add(folder)
             seen_paths.add(key)
 
 
@@ -866,6 +878,132 @@ def _attempt_by_host(
         executor.shutdown(wait=True, cancel_futures=True)
 
 
+def acquisition_inputs(
+    selection_manifest: Path, output: Path, reuse_from: Path | None,
+    reuse_selection: Path | None, deferred_hosts: Iterable[str],
+) -> tuple[SelectionStore, Path, PriorDelivery | None, frozenset[str]]:
+    """Validate a frozen selection and any prior delivery without writing to either."""
+    deferred = _normalize_exact_hosts(deferred_hosts)
+    selection = SelectionStore.load(selection_manifest)
+    destination = resolve_path(output)
+    check_reuse_paths(reuse_from, reuse_selection, destination)
+    source = None
+    if reuse_from is not None and reuse_selection is not None:
+        source = load_prior_delivery(selection, reuse_from, reuse_selection)
+        if inside_directories(source.selection.selected_path, [destination]):
+            raise ValueError("prior selection files must stay outside --output")
+    if destination.exists() and not destination.is_dir():
+        raise ValueError("acquisition output must be a directory")
+    if any(parent.is_file() for parent in destination.parents):
+        raise ValueError("a file occupies a parent of the acquisition output")
+    for name in (".arp-acquisition", INTERRUPTED_DIRECTORY):
+        work = destination / name
+        if resolve_path(work) != work or (work.exists() and not work.is_dir()):
+            raise ValueError("invalid acquisition working directory")
+    lock = destination / ".arp-acquisition" / LOCK_FILE
+    if lock.is_dir() or lock.is_symlink():
+        raise ValueError("invalid acquisition lock path")
+    return selection, destination, source, deferred
+
+
+def read_destination(
+    selection: SelectionStore, destination: Path,
+) -> dict[str, dict[str, Any]]:
+    """Read the current binding and ledger. Only an actual run may create them."""
+    _check_reservations(selection, destination)
+    selection_sha256 = str(selection.manifest["selected_sha256"])
+    binding_path = destination / "selection-binding.json"
+    manifest_path = destination / "delivery-manifest.json"
+    existing_manifest = (
+        _read_json_object(manifest_path, "delivery manifest")
+        if manifest_path.is_file()
+        else None
+    )
+    if existing_manifest is not None:
+        if (
+            existing_manifest.get("schema_version") != 1
+            or existing_manifest.get("phase") != "acquisition"
+        ):
+            raise ValueError(
+                "existing acquisition output has an unreadable delivery manifest"
+            )
+        if existing_manifest.get("selection_sha256") != selection_sha256:
+            raise ValueError(
+                "acquisition output belongs to a different frozen selection"
+            )
+    if binding_path.is_file():
+        binding = _read_json_object(binding_path, "selection binding")
+        if (
+            binding.get("schema_version") != 1
+            or binding.get("phase") != "acquisition_binding"
+        ):
+            raise ValueError(
+                "existing acquisition output has an unreadable selection binding"
+            )
+        if binding.get("selection_sha256") != selection_sha256:
+            raise ValueError(
+                "acquisition output belongs to a different frozen selection"
+            )
+    elif existing_manifest is None and _has_unbound_managed_artifacts(
+        destination, selection.records
+    ):
+        raise ValueError("acquisition output contains unbound managed artifacts")
+    return _read_previous(destination / "acquisition-manifest.jsonl", selection.records)
+
+
+@dataclass(frozen=True)
+class AcquisitionDecision:
+    record: SelectionRecord
+    action: str
+    reason: str
+    row: dict[str, Any] | None = None
+    quarantine: bool = False
+
+    @property
+    def publisher(self) -> str:
+        return _normalized_record_host(self.record)
+
+
+def acquisition_decisions(
+    selection: SelectionStore, destination: Path, previous: dict[str, dict[str, Any]],
+    deferred: frozenset[str], retry_manual: bool, source: PriorDelivery | None,
+) -> list[AcquisitionDecision]:
+    """Preflight every paper before any copy, quarantine, checkpoint or publisher request."""
+    decisions = []
+    for record in selection.records:
+        prior = previous.get(record.selection_id)
+        if prior and _verified_previous(record, prior, destination):
+            decisions.append(AcquisitionDecision(record, "keep", "verified_in_output", prior))
+            continue
+        interrupted = bool(prior and prior["state"] == IN_PROGRESS_STATE)
+        settled = _verified_manual_import(record, prior, destination) or _adopted_delivery(
+            record, prior, destination
+        )
+        if settled is not None:
+            if interrupted and prior and REUSE_KEY in prior:
+                settled[REUSE_KEY] = prior[REUSE_KEY]
+            decisions.append(AcquisitionDecision(record, "adopt", "verified_local_pair", settled))
+            continue
+        paths = _expected_paths(record, destination)
+        if any(path.is_dir() for path in paths.values()):
+            raise ValueError("a directory occupies a reserved paper file")
+        present = any(path.exists() for path in paths.values())
+        if present and not interrupted:
+            raise _unverified_reserved_error(record, destination)
+        if present and not _SELECTION_ID.fullmatch(record.selection_id):
+            raise ValueError("selection ID cannot name an interruption folder")
+        if source is not None and record.selection_id in source.pairs:
+            decisions.append(AcquisitionDecision(record, "copy", "verified_prior_pair", quarantine=present))
+        elif not retry_manual and prior and prior.get(ACCESS_REFUSED) is True:
+            decisions.append(AcquisitionDecision(record, "not_retried", "access_refused", prior))
+        elif _normalized_record_host(record) in deferred:
+            decisions.append(AcquisitionDecision(record, "defer", "deferred_host", quarantine=present))
+        else:
+            reason = "interrupted" if interrupted else "retry" if prior else "no_verified_pair"
+            decisions.append(AcquisitionDecision(record, "acquire", reason, quarantine=present))
+    return decisions
+
+
 class CorpusAcquisitionWorkflow:
     """Acquire only records in a hash-verified frozen selection."""
 
@@ -899,18 +1037,9 @@ class CorpusAcquisitionWorkflow:
         reuse_from: Path | None = None,
         reuse_selection: Path | None = None,
     ) -> AcquisitionRunResult:
-        deferred = _normalize_exact_hosts(deferred_hosts)
-        selection = SelectionStore.load(selection_manifest)
-        destination = resolve_path(output)
-        check_reuse_paths(reuse_from, reuse_selection, destination)
-        source = None
-        if reuse_from is not None and reuse_selection is not None:
-            source = load_prior_delivery(selection, reuse_from, reuse_selection)
-            if inside_directories(source.selection.selected_path, [destination]):
-                raise ValueError("prior selection files must stay outside --output")
-            for name in (".arp-acquisition", INTERRUPTED_DIRECTORY):
-                if resolve_path(destination / name) != destination / name:
-                    raise ValueError("reuse output has a redirected working directory")
+        selection, destination, source, deferred = acquisition_inputs(
+            selection_manifest, output, reuse_from, reuse_selection, deferred_hosts,
+        )
         with _batch_lock(destination):
             return self._acquire(selection, destination, deferred, retry_manual, parallel_hosts, source)
 
@@ -924,47 +1053,12 @@ class CorpusAcquisitionWorkflow:
         source: PriorDelivery | None,
     ) -> AcquisitionRunResult:
         not_retried = 0
-        _check_reservations(selection, destination)
+        previous = read_destination(selection, destination)
+        decisions = acquisition_decisions(selection, destination, previous, deferred, retry_manual, source)
         selection_sha256 = str(selection.manifest["selected_sha256"])
         binding_path = destination / "selection-binding.json"
         manifest_path = destination / "delivery-manifest.json"
-        existing_manifest = (
-            _read_json_object(manifest_path, "delivery manifest")
-            if manifest_path.is_file()
-            else None
-        )
-        if existing_manifest is not None:
-            if (
-                existing_manifest.get("schema_version") != 1
-                or existing_manifest.get("phase") != "acquisition"
-            ):
-                raise ValueError(
-                    "existing acquisition output has an unreadable delivery manifest"
-                )
-            if existing_manifest.get("selection_sha256") != selection_sha256:
-                raise ValueError(
-                    "acquisition output belongs to a different frozen selection"
-                )
-        if binding_path.is_file():
-            binding = _read_json_object(binding_path, "selection binding")
-            if (
-                binding.get("schema_version") != 1
-                or binding.get("phase") != "acquisition_binding"
-            ):
-                raise ValueError(
-                    "existing acquisition output has an unreadable selection binding"
-                )
-            if binding.get("selection_sha256") != selection_sha256:
-                raise ValueError(
-                    "acquisition output belongs to a different frozen selection"
-                )
-        else:
-            if existing_manifest is None and _has_unbound_managed_artifacts(
-                destination, selection.records
-            ):
-                raise ValueError(
-                    "acquisition output contains unbound managed artifacts"
-                )
+        if not binding_path.is_file():
             _write_json_object(
                 binding_path,
                 {
@@ -974,7 +1068,6 @@ class CorpusAcquisitionWorkflow:
                 },
             )
         acquisition_path = destination / "acquisition-manifest.jsonl"
-        previous = _read_previous(acquisition_path, selection.records)
 
         # The ledger is checkpointed after every paper so an interrupted run can resume.
         _write_json_object(
@@ -1053,28 +1146,20 @@ class CorpusAcquisitionWorkflow:
         # First settle everything that needs no publisher contact, in selection order.
         settled_rows: dict[str, dict[str, Any]] = {}
         to_attempt: list[SelectionRecord] = []
-        for record in selection.records:
-            prior = previous.get(record.selection_id)
-            if prior is not None and _verified_previous(record, prior, destination):
-                settled_rows[record.selection_id] = dict(prior)
+        for decision in decisions:
+            record = decision.record
+            if decision.action in {"keep", "not_retried", "adopt"}:
+                assert decision.row is not None
+                if decision.action == "adopt":
+                    checkpoint(record.selection_id, decision.row)
+                if decision.action == "not_retried":
+                    not_retried += 1
+                settled_rows[record.selection_id] = decision.row
                 continue
-            settled = _verified_manual_import(record, prior, destination) or _adopted_delivery(
-                record, prior, destination
-            )
-            if settled is not None:
-                if prior and prior.get("state") == IN_PROGRESS_STATE and REUSE_KEY in prior:
-                    settled[REUSE_KEY] = prior[REUSE_KEY]
-                checkpoint(record.selection_id, settled)
-                settled_rows[record.selection_id] = settled
-                continue
-            if prior and prior.get("state") == IN_PROGRESS_STATE:
-                # Leftovers of this output's own interrupted attempt; keep them for inspection.
+            if decision.quarantine:
                 _quarantine_interrupted(record, destination)
-            if any(
-                path.exists() for path in _expected_paths(record, destination).values()
-            ):
-                raise _unverified_reserved_error(record, destination)
-            if source is not None and record.selection_id in source.pairs:
+            if decision.action == "copy":
+                assert source is not None
                 source_hash = source.selection.manifest["selected_sha256"]
                 checkpoint(record.selection_id, {**_in_progress_row(record), REUSE_KEY: source_hash})
                 pair = source.pairs[record.selection_id]
@@ -1086,14 +1171,8 @@ class CorpusAcquisitionWorkflow:
                 checkpoint(record.selection_id, verified)
                 settled_rows[record.selection_id] = verified
                 continue
-            if not retry_manual and prior and prior.get(ACCESS_REFUSED) is True:
-                # The publisher or institution refused this paper last time; asking again would
-                # reopen a login or repeat the refusal. --retry-manual asks again.
-                settled_rows[record.selection_id] = dict(prior)
-                not_retried += 1
-                continue
-            publisher_host = _normalized_record_host(record)
-            if publisher_host in deferred:
+            if decision.action == "defer":
+                publisher_host = decision.publisher
                 settled_rows[record.selection_id] = finish(record, {
                     "error_code": "access_required",
                     "message": f"publisher host deferred for this run: {publisher_host}",

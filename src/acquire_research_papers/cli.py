@@ -138,7 +138,7 @@ def _check_result_file(
             raise ValueError(f"--result-file must not replace {label}")
 
     for name in ("env_file", "input_file", "pdf", "bibtex", "selection", "reuse_selection",
-                 "spec", "brief",
+                 "spec", "brief", "library_plan",
                  "decisions", "records", "metadata", "chapters", "plan", "plan_option", "output",
                  "left", "right", "expected", "parse_result", "input", "contract", "labels"):
         value = getattr(args, name, None)
@@ -206,6 +206,9 @@ def _check_result_file(
     roots: list[Path] = []
     if getattr(args, "reuse_from", None) is not None:
         roots = [args.reuse_from]
+    if getattr(args, "preview", False) or getattr(args, "library_plan", None) is not None:
+        from acquire_research_papers.acquisition.preview import check_preview_writer
+        check_preview_writer(args, target, "--result-file")
     if args.command == "compare":
         roots = args.runs
     elif mode == "research":
@@ -1439,6 +1442,18 @@ def _run_cli(
             return 64
         if args.background is None:
             _RESULT_FILE.set(target)
+    if getattr(args, "preview", False) or getattr(args, "library_plan", None) is not None:
+        from acquire_research_papers.acquisition.preview import check_preview_writer
+        try:
+            if not args.preview:
+                raise ValueError("--library-plan requires --preview")
+            if getattr(args, "run", None) is not None:
+                raise ValueError("--preview cannot write a tracked --run")
+            if args.background is not None:
+                check_preview_writer(args, args.background, "--background")
+        except (OSError, RuntimeError, ValueError) as exc:
+            _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
+            return 64
     if hasattr(args, "reuse_from"):
         try:
             from acquire_research_papers.acquisition.reuse import check_reuse_paths
@@ -1479,6 +1494,20 @@ def _run_cli(
         except (ValueError, OSError) as exc:
             _emit({"status": "error", "error_code": "configuration_error", "message": str(exc)})
             return 78
+    if args.command == "acquire" and getattr(args, "preview", False):
+        from acquire_research_papers.acquisition.preview import preview_acquisition
+        try:
+            repository = application.repository_root if application else Path(__file__).resolve().parents[2]
+            destination = ensure_outside_repository(args.output, repository)
+            _emit(preview_acquisition(
+                args.selection, destination, deferred_hosts=args.defer_host,
+                retry_manual=args.retry_manual, reuse_from=args.reuse_from,
+                reuse_selection=args.reuse_selection, library_plan=args.library_plan,
+            ))
+            return 0
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
+            return 64
     if capability_cli.handles(args):
         try:
             result = capability_cli.dispatch(args, application=application)
@@ -1585,7 +1614,7 @@ def _run_cli(
         try:
             library_app = application
             if (args.command == "library" and args.library_mode == "update"
-                    and not args.verify_only and args.watch is None and library_app is None):
+                    and not args.preview and not args.verify_only and args.watch is None and library_app is None):
                 library_app = Application.default(load_discovery_api_keys=False, env_file=args.env_file)
             result = library_cli.dispatch(args, application=library_app)
             if result is None:

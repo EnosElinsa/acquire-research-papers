@@ -283,7 +283,8 @@ def _sources(paper: dict[str, Any]) -> set[str]:
         if not isinstance(values, list) or not all(isinstance(s, str) for s in values):
             raise ValueError("invalid research field provenance")
         sources.update(values)
-    return sources
+    # Treat blank provenance consistently across records and per-field source lists.
+    return {source.strip() for source in sources if source.strip()}
 
 
 def _step(before: Snapshot, after: Snapshot, queries: dict[str, str]) -> dict[str, Any]:

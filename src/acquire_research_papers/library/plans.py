@@ -376,10 +376,19 @@ def _apply_lock(path: Path):
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
-def apply_plan(path: Path | str, *, rollback: bool = False) -> dict:
+def read_plan(path: Path | str) -> dict:
+    """Verify the plan itself without opening the library, staging area or backup journal."""
+    from acquire_research_papers.contracts import validate_contract
+
     plan = read_json(path)
     if not isinstance(plan, dict) or plan.get("sha256") != _plan_digest(plan):
         raise ValueError("plan digest mismatch; regenerate the plan")
+    validate_contract(plan, "library-plan.schema.json")
+    return plan
+
+
+def apply_plan(path: Path | str, *, rollback: bool = False) -> dict:
+    plan = read_plan(path)
     root = Path(plan["target_root"])
     lock = root / ".arp-backups" / ".apply.lock"
     _contained(lock, root)
@@ -388,15 +397,11 @@ def apply_plan(path: Path | str, *, rollback: bool = False) -> dict:
 
 
 def _apply_plan(plan_path: Path, plan: dict, *, rollback: bool = False) -> dict:
-    if plan.get("schema_version") != 1 or not isinstance(plan.get("actions"), list):
-        raise ValueError("unsupported library plan")
     root = Path(plan["target_root"])
     source_root = Path(plan["source_root"])
     staging = plan_path.parent / ".arp-staging"
     seen = set()
     for action in plan["actions"]:
-        if action.get("operation") not in {"copy", "move", "replace"}:
-            raise ValueError("unsupported plan operation")
         source, target = Path(action["source"]), Path(action["target"])
         if not source.is_absolute() or not target.is_absolute():
             raise ValueError("plan paths must be absolute")

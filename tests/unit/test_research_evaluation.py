@@ -1,5 +1,6 @@
 """Independent relevance judgments for saved research rankings."""
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -152,8 +153,6 @@ def test_empty_result_and_missing_denominators_are_explicit(tmp_path):
 
 
 def test_merged_sources_overlap_without_inflating_the_ranking(tmp_path):
-    from dataclasses import replace
-
     common = paper("new")
     one = replace(common, provenance={"source": "openalex"})
     two = replace(common, provenance={"source": "crossref"})
@@ -175,6 +174,26 @@ def test_merged_sources_overlap_without_inflating_the_ranking(tmp_path):
         assert sources["openalex"]["missing_abstract_rate"] == 0.5
         assert sources["crossref"]["recall"] == sources["openalex"]["recall"] == 0.5
         assert sources[None]["unjudged"] == 1 and sources[None]["precision"] is None
+
+
+def test_blank_source_fields_do_not_create_extra_groups_or_source_changes(tmp_path):
+    missing = replace(paper("new"), provenance={"source": "  "},
+                      field_provenance={"title": ("", " ")})
+    known = replace(paper("old"), provenance={"source": "crossref"},
+                    source_records=({"source": " crossref "},),
+                    field_provenance={"title": ("crossref", "")})
+    workflow = ResearchWorkflow(discoverer=ResearchDiscoverer(
+        [lambda q, n: [missing, known] if q == "Roads" else [
+            replace(paper("new"), source_records=({"source": "\t"},))]]))
+    a, b, path = tmp_path / "a", tmp_path / "b", tmp_path / "labels.json"
+    workflow.run(BRIEF, a)
+    workflow.run({**BRIEF, "synonyms": ["Road network"]}, b, extend=a)
+    write_json(path, LABELS)
+    result = compare_research([a, b], labels_path=path)
+    for run in result["evaluation"]["runs"]:
+        assert [(s["source"], s["candidates"]) for s in run["sources"]] == [
+            (None, 1), ("crossref", 1)]
+    assert result["steps"][0]["counts"]["sources_changed"] == 0
 
 
 def test_a_return_after_a_scope_change_is_not_a_first_discovery(tmp_path):

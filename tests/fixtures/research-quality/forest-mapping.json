@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "question_type": "related-work",
+  "research_question": "Mapping forest canopy height",
+  "labels": [
+    {"doi": "10.1000/lidar", "relevant": true},
+    {"doi": "10.1000/radar", "relevant": true},
+    {"doi": "10.1000/stereo", "relevant": true},
+    {"doi": "10.1000/land-cover", "relevant": false}
+  ]
+}

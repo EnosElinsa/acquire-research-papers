@@ -1,6 +1,7 @@
 """Synthetic searches with independent labels, including papers neither search found."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -93,3 +94,63 @@ def test_retry_adds_a_relevant_paper_while_reusing_the_successful_query(tmp_path
     assert [r["status"] for r in retry["rounds"]] == ["failed", "complete"]
     assert retry["rounds"][1]["evaluation"]["relevant"] == 1
     assert report["steps"][0]["evaluation"]["relevant_first_seen"] == 1
+
+
+def test_rank_limits_count_only_retained_distinct_papers_and_keep_recall_denominator(tmp_path):
+    venue = "Forest Mapping"
+    lidar = paper("lidar", "Airborne lidar canopy heights", .8, venue)
+    rows = [
+        paper("unknown", "Satellite forest monitoring", .9, venue),
+        lidar,
+        replace(lidar, doi="10.1000/LIDAR"),
+        # The tied papers are ordered by canonical identity, independent of response order.
+        paper("radar", "Canopy height from radar", .7, venue),
+        paper("land-cover", "Classifying land cover", .7, venue),
+    ]
+    workflow = ResearchWorkflow(discoverer=ResearchDiscoverer([lambda q, n: rows[:n]]))
+    brief = {**BRIEF, "research_question": "Mapping forest canopy height"}
+    runs = []
+    for i, limit in enumerate([1, 2, 3, 4, 1000, 1, 4]):
+        root = tmp_path / f"run-{i}"
+        analysis = {"max_candidates": limit, "graph_seed_limit": 0, "rows_per_query": 5}
+        workflow.run({**brief, "analysis": analysis}, root, extend=runs[-1] if runs else None)
+        runs.append(root)
+
+    report = compare_research(runs, labels_path=LABELS / "forest-mapping.json", include_review=True)
+    evaluation = report["evaluation"]
+    assert (evaluation["relevant_total"], evaluation["relevant_seen"], evaluation["never_seen"]) == (3, 2, 1)
+    expected = ["10.1000/unknown", "10.1000/lidar", "10.1000/land-cover", "10.1000/radar"]
+    sizes = [1, 2, 3, 4, 4, 1, 4]
+    for root, run, size in zip(runs, evaluation["runs"], sizes, strict=True):
+        assert ranking(root) == expected[:size]
+        assert run["candidates"] == size and run["unjudged"] == 1
+        assert run["judged_fraction"] == pytest.approx((size - 1) / size)
+    assert [r["precision"] for r in evaluation["runs"]] == [None, 1, 1/2, 2/3, 2/3, None, 2/3]
+    assert [r["recall"] for r in evaluation["runs"]] == [0, 1/3, 1/3, 2/3, 2/3, 0, 2/3]
+
+    rounds = report["query_trends"]["queries"][0]["rounds"]
+    assert rounds[0]["returned"] == rounds[0]["new"] == 4
+    assert rounds[0]["review"]["dropped_by_limit"] == 3
+    assert rounds[0]["evaluation"] == {"relevant": 0, "irrelevant": 0, "unjudged": 1}
+    # Exactly filling the ranking permits reuse. Cutting the reused ranking forces a fresh call.
+    assert [r["status"] for r in rounds[4:]] == ["reused", "reused", "complete"]
+    assert rounds[-1]["evaluation"] == {"relevant": 2, "irrelevant": 1, "unjudged": 0}
+    shrink, restore = report["steps"][-2:]
+    assert shrink["evaluation"]["relevant_removed"] == 2
+    assert all(row["reason"] == "dropped_by_limit" for row in shrink["removed"])
+    assert restore["evaluation"]["relevant_added"] == 2
+    assert restore["evaluation"]["relevant_first_seen"] == 0
+
+
+def test_empty_ranking_with_known_positives_has_zero_recall(tmp_path):
+    workflow = ResearchWorkflow(discoverer=ResearchDiscoverer([lambda q, n: []]))
+    brief = {**BRIEF, "research_question": "Mapping forest canopy height",
+             "analysis": {"graph_seed_limit": 0, "max_candidates": 1}}
+    a, b = tmp_path / "empty", tmp_path / "retry"
+    workflow.run(brief, a)
+    workflow.run(brief, b, extend=a)
+    result = compare_research([a, b], labels_path=LABELS / "forest-mapping.json")["evaluation"]
+    assert result["never_seen"] == 3
+    for run in result["runs"]:
+        assert run["missed"] == 3 and run["recall"] == 0
+        assert run["precision"] is run["judged_fraction"] is None

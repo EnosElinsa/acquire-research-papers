@@ -37,6 +37,10 @@ def _output_options(command):
 
 
 def reuse_options(command) -> None:
+    command.add_argument("--preview", action="store_true",
+                         help="show the per-paper acquisition decisions offline without changing the output")
+    command.add_argument("--library-plan", type=Path, metavar="PLAN",
+                         help="with --preview, compare selected DOIs to a library file plan")
     command.add_argument("--reuse-from", type=Path, metavar="DIR",
                          help="copy verified pairs from a finished acquisition into a separate output")
     command.add_argument("--reuse-selection", type=Path, metavar="MANIFEST",
@@ -390,7 +394,7 @@ def dispatch(args, *, application=None) -> dict:
     # run fingerprint, so adding them to a rerun still resumes the same step.
     parameters = {name: str(value.resolve()) if isinstance(value, Path) else value
                   for name, value in vars(args).items()
-                  if name not in {"env_file", "result_file", "progress", "fresh"}
+                  if name not in {"env_file", "result_file", "progress", "fresh", "preview", "library_plan"}
                   and not (name in {"reuse_from", "reuse_selection"} and value is None)}
     if args.command == "discover" and (args.venue or args.issn or args.preset):
         # Older outputs and --run steps can contain unfiltered records, or a

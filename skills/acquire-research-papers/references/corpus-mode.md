@@ -126,6 +126,16 @@ It also writes `manual-download.csv`, `manual-download.html` (a static checklist
 
 A rerun requests every undelivered paper again except one whose last attempt was refused: the publisher or institution answered `access_required` for that paper itself (an entitlement gap, HTTP 401/403, a manual-only publisher, or a Springer page without access). Such a row carries `access_refused: true`, is kept as it is, and is counted in `not_retried`; this avoids reopening an institution login or repeating a refusal on every rerun. Deferred papers, papers of a paused host, and papers whose institution login failed are not refusals and are requested again. Add `--retry-manual` to request refused papers again after access has changed. `unsupported_adapter` papers are always requested again, so a newly added adapter picks them up.
 
+## Preview a batch (development build)
+
+```text
+arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json
+```
+
+Use `--preview` with `acquire corpus` or `acquire selection`, omitting `--run`. Review `counts` and each paper's `action`, `reason`, target paths and `quarantine` flag. `keep` and `adopt` use files in this output, `copy` uses a verified prior delivery, `defer` and `not_retried` retain manual work, and `acquire` means an attempt is planned. A preview leaves the delivery and ledger untouched. `removed` papers stay in the previous directory.
+
+Optionally compare an existing plan with `--library-plan staging/plan.json`. A DOI match counts file operations and never substitutes for verified delivery. Save results outside all inspected directories. Remove both preview-only flags to proceed with normal acquisition and fresh checks.
+
 ## Review output
 
 `candidates.jsonl` is an auditable candidate ledger, not a citation library. `pending-metadata.csv` contains discovery evidence gaps. `pending-review.csv` contains unresolved semantic decisions after import; acquisition failures never enter it. `manual-download.csv` contains only frozen selections that the user can retrieve from the official page after automated acquisition finishes.

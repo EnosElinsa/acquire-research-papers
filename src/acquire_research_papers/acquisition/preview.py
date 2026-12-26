@@ -1,0 +1,110 @@
+"""Offline projections of a frozen acquisition. Nothing here binds or mutates an output."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from acquire_research_papers.acquisition.corpus import (
+    acquisition_decisions, acquisition_inputs, read_destination,
+)
+from acquire_research_papers.acquisition.reuse import SOURCE_FILES
+from acquire_research_papers.artifacts import sha256_file
+from acquire_research_papers.library.metadata import read_json
+from acquire_research_papers.library.plans import read_plan
+from acquire_research_papers.models import doi_reference
+from acquire_research_papers.paths import inside_directories, resolve_path
+from acquire_research_papers.run_context import lock_state
+
+
+def check_preview_writer(args: argparse.Namespace, target: Path, option: str) -> None:
+    """Keep explicit reports and job files out of the directories being inspected."""
+    target = resolve_path(target)
+    roots = [args.directory] if args.command == "library" else [args.output]
+    if getattr(args, "reuse_from", None) is not None:
+        roots.append(args.reuse_from)
+    if getattr(args, "library_plan", None) is not None:
+        try:
+            plan = read_json(args.library_plan)
+        except ValueError:
+            # A separate report can still receive the plan error from dispatch.
+            plan = None
+        if isinstance(plan, dict):
+            for field in ("source_root", "target_root"):
+                root = plan.get(field)
+                if isinstance(root, str) and root:
+                    roots.append(Path(root))
+            # Derived chapters may also live outside both declared roots.
+            roots.append(args.library_plan.resolve().parent / ".arp-staging")
+    if inside_directories(target, roots):
+        raise ValueError(f"{option} must stay outside the directories being previewed")
+
+
+def _destination_state(destination: Path) -> list[str | None]:
+    if lock_state(destination / ".arp-acquisition")["state"] == "held":
+        raise ValueError("acquisition output is in use. Retry the preview after the writer finishes.")
+    return [sha256_file(path) if path.is_file() else None
+            for path in (destination / name for name in SOURCE_FILES)]
+
+
+def preview_acquisition(
+    selection_manifest: Path, output: Path, *, deferred_hosts: Iterable[str] = (),
+    retry_manual: bool = False, reuse_from: Path | None = None,
+    reuse_selection: Path | None = None, library_plan: Path | None = None,
+) -> dict[str, Any]:
+    """Use exactly the checks a normal acquisition will repeat under its writer lock."""
+    selection, destination, source, deferred = acquisition_inputs(
+        selection_manifest, output, reuse_from, reuse_selection, deferred_hosts,
+    )
+    state = _destination_state(destination)
+    previous = read_destination(selection, destination)
+    decisions = acquisition_decisions(selection, destination, previous, deferred, retry_manual, source)
+    counts = dict.fromkeys(("keep", "adopt", "copy", "acquire", "defer", "not_retried"), 0)
+    items: list[dict[str, Any]] = []
+    for decision in decisions:
+        record = decision.record
+        counts[decision.action] += 1
+        items.append({
+            "selection_id": record.selection_id, "key": record.key, "title": record.title,
+            "doi": record.doi, "publisher": decision.publisher, "ordinal": record.ordinal,
+            "target_pdf": record.relative_pdf, "target_bibtex": record.relative_bibtex,
+            "action": decision.action, "reason": decision.reason,
+            "quarantine": decision.quarantine,
+        })
+    result: dict[str, Any] = {
+        "status": "preview", "selection_sha256": selection.manifest["selected_sha256"],
+        "total": len(items), "counts": counts, "items": items, "removed": [],
+    }
+    if source:
+        retained = {r.selection_id for r in selection.records}
+        result["prior_selection_sha256"] = source.selection.manifest["selected_sha256"]
+        result["removed"] = [
+            {"selection_id": r.selection_id, "key": r.key, "title": r.title, "doi": r.doi}
+            for r in source.selection.records if r.selection_id not in retained
+        ]
+    if library_plan is not None:
+        result["library_plan"] = _plan_matches(read_plan(library_plan), items)
+    if sha256_file(selection.selected_path) != result["selection_sha256"]:
+        raise ValueError("frozen selection changed during preview")
+    if _destination_state(destination) != state:
+        raise ValueError("acquisition output changed during preview. Retry after the writer finishes.")
+    return result
+
+
+def _plan_matches(plan: dict, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count file operations once per DOI. A plan never authorizes a copy."""
+    actions = Counter(doi for action in plan["actions"]
+                      if (doi := doi_reference(action.get("doi") or "")))
+    matched = set()
+    for item in items:
+        doi = doi_reference(item["doi"] or "")
+        item["library_actions"] = actions[doi] if doi else 0
+        if doi and actions[doi]:
+            matched.add(doi)
+    return {
+        "mode": plan["mode"], "sha256": plan["sha256"],
+        "matched_papers": len(matched), "matched_actions": sum(actions[d] for d in matched),
+        "total_actions": len(plan["actions"]),
+    }
