@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "question_type": "related-work",
+  "research_question": "Seasonal thermal energy storage",
+  "labels": [
+    {"doi": "10.1000/borehole", "relevant": true},
+    {"doi": "10.1000/aquifer", "relevant": true},
+    {"doi": "10.1000/pit-storage", "relevant": true},
+    {"doi": "10.1000/hourly-storage", "relevant": false}
+  ]
+}

@@ -111,6 +111,50 @@ arp compare research --run run-1 --run run-2 --include-review --result-file impa
 
 Keep input decisions in a separate file. A resumed review verifies the saved decisions, brief and candidate snapshot against available hashes. Repeating a frozen review with identical decisions leaves it unchanged. If a frozen file is missing or inconsistent, restore the complete snapshot or review a new run. The CLI attempts to restore the previous review on a write error. Keep backups for power loss or persistent storage failures.
 
+### Did the search find more relevant papers? (Unreleased) {#evaluate-searches}
+
+Use a fixed set of independent judgments for the same `question_type` and exact `research_question`. Include relevant papers missed by every run. Building a list from only the papers you selected can inflate both scores. Keep the UTF-8 file `labels.json` separate from your runs and output. This synthetic example uses four labels.
+
+```json
+{
+  "schema_version": 1,
+  "question_type": "related-work",
+  "research_question": "Streaming speech recognition",
+  "labels": [
+    {"doi": "10.1000/streaming", "relevant": true},
+    {"doi": "10.1000/online", "relevant": true},
+    {"doi": "10.1000/incremental", "relevant": true},
+    {"doi": "10.1000/offline", "relevant": false}
+  ]
+}
+```
+
+```text
+arp schema research-labels.schema.json
+arp compare research --run run-1 --run run-2 --labels labels.json --result-file quality.json
+```
+
+Use one bare DOI per entry or copy the 24-character lowercase `candidate_id` from a saved packet, including for papers without a DOI. Duplicate identities are rejected even across the two formats. The report records `labels_sha256` so that you can check which file was used.
+
+Read `evaluation.runs` for each saved ranking, after the candidate limit. If the ranking contains one known relevant paper, one known irrelevant paper and two unjudged papers, the example gives these results.
+
+| Metric | How it is calculated | Example |
+| --- | --- | --- |
+| `judged_fraction` | Judged candidates / all candidates | 2/4 |
+| `precision` | Relevant / judged candidates | 1/2 |
+| `recall` | Relevant candidates / all relevant labels | 1/3 |
+| `missed` | Relevant labels absent from this ranking | 2 |
+
+A zero denominator gives `null`. Check `unjudged` and `missing_abstract_rate` alongside the scores. `sources` groups the merged papers by recorded provenance. One paper can occur in several groups. Unknown provenance uses `source: null`. These groups reflect the saved records, including inherited metadata. They cannot measure a provider's standalone performance.
+
+- In `steps[].evaluation`, compare `relevant_added` and `relevant_removed`. A returning paper increases the former. Only its first appearance in the supplied snapshots counts toward `relevant_first_seen`. Check `scope_changed`, depth, ranking limits and source failures before drawing conclusions. The denominator stays fixed across scope changes.
+- `evaluation.relevant_seen` counts distinct relevant papers across all supplied rankings. `never_seen` counts the remaining relevant labels. In `query_trends.queries[].rounds[].evaluation`, only first hits that survived ranking count. Missing attribution, failed searches and fully reused queries yield `null`. Whole rankings can still be evaluated.
+- Add `--include-review` to evaluate `selection` once frozen. `review_comparison` measures disagreement only where both an explicit decision and a label exist. Without this option the command never reads reviews.
+
+The [two synthetic regression cases](https://github.com/EnosElinsa/acquire-research-papers/blob/main/tests/integration/test_research_quality_cases.py) demonstrate a relevant paper displaced at a fixed cutoff and a relevant paper recovered by retry. These scores apply only to the supplied judgments. A broader literature recall claim requires independent evidence.
+
+Development builds retain valid entries from a malformed search or citation response and retry the affected request on extension. Empty or truncated snapshots cannot suppress a retry. If you suspect an older run silently recorded an error as success, start a new search without `--extend`.
+
 ## Reference
 
 The [skill's research reference](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/research-mode.md) holds the complete agent-facing contract, including the review and evidence record schemas.

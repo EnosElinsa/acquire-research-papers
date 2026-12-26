@@ -34,6 +34,10 @@ When `query_trends` is present (development builds), inspect `rounds_with_new` a
 
 If the development CLI supports `--include-review` and review outcomes are relevant, add it to `compare research`. Use `review_trends.runs` for pending and included counts. A query's `selected` covers only measurable `frozen_rounds` with saved attribution. Check `unattributed_runs` and leave missing values unknown. Use `steps[].selection_changes.added_from_new_candidates` to separate newly ranked papers from previously ranked papers newly selected. Never infer download success, recall or causation from these counts.
 
+When independent relevance judgments are available and the development CLI supports `--labels`, run `arp compare research --run <first> --run <second> --labels <labels.json>`. Validate against `schemas/research-labels.schema.json` and match the exact question and type. Include relevant works absent from all runs. Do not create judgments from the selection being evaluated. Without independent labels, report search trends only.
+
+Read `evaluation.runs` for precision among judged candidates, recall against all supplied positive labels, `judged_fraction` and `unjudged`. A missing denominator gives `null`. State the label set and its limits. Source groups overlap after merging. Distinguish returning papers from `relevant_first_seen`, and check scope changes and provider failures before interpreting gains. Add `--include-review` only when evaluating actual decisions or frozen selections. Treat disagreements as cases for inspection. Keep user labels private and save `--result-file` separately.
+
 ## Review the snapshot
 
 Discovery writes an immutable `research-candidates.jsonl` snapshot, `citation-graph.json`, and `research-run.json`. Do not edit them. Review every candidate and write one JSONL decision per packet using `schemas/research-review-decision.schema.json`, preserving `candidate_id` and `candidate_sha256`. Run:

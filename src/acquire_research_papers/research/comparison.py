@@ -8,6 +8,7 @@ from typing import Any, Sequence
 
 from acquire_research_papers.artifacts import sanitize_artifact_value
 from acquire_research_papers.discovery.contracts import CandidateMetadata
+from acquire_research_papers.research.evaluation import ResearchLabels
 from acquire_research_papers.research.followup import discovery_hash, request_id
 from acquire_research_papers.research.state import read_run_manifest, run_packets
 from acquire_research_papers.research.workflow import ResearchDiscoverer
@@ -49,9 +50,19 @@ class Snapshot:
     review: Review | None
     attributed: bool
 
+    def source_groups(self) -> dict[str | None, set[str]]:
+        groups: dict[str | None, set[str]] = {}
+        for key, paper in self.papers.items():
+            sources = _sources(paper)
+            if not sources:
+                groups.setdefault(None, set()).add(key)
+            for source in sources:
+                groups.setdefault(source, set()).add(key)
+        return groups
+
     @classmethod
     def load(cls, root: Path, queries: dict[str, str], *, include_review: bool,
-             previous: Snapshot | None) -> Snapshot:
+             previous: Snapshot | None, labels: ResearchLabels | None) -> Snapshot:
         manifest = read_run_manifest(root)
         brief = manifest["brief"]
         for key in ("question_type", "research_question"):
@@ -91,9 +102,9 @@ class Snapshot:
                 raise ValueError("invalid search saturation signals")
             if "query_activity" in record:
                 activity = _activity(record["query_activity"], routes)
-                if review is not None:
+                if review is not None or labels is not None:
                     attributed = _attribute(record["query_activity"], activity, papers, review,
-                                            manifest, previous)
+                                            manifest, previous, labels)
         return cls(root, manifest, papers, signals, activity, review, attributed)
 
 
@@ -134,15 +145,18 @@ def _activity(rows: object, routes: list[str]) -> list[dict[str, Any]]:
 
 def _attribute(
     raw: list[dict[str, Any]], activity: list[dict[str, Any]],
-    papers: dict[str, dict[str, Any]], review: Review,
-    manifest: dict[str, Any], previous: Snapshot | None,
+    papers: dict[str, dict[str, Any]], review: Review | None,
+    manifest: dict[str, Any], previous: Snapshot | None, labels: ResearchLabels | None,
 ) -> bool:
-    """Join only saved first hits to this snapshot's own decisions, never a parent's."""
+    """Join only saved first hits to independent labels or this snapshot's own review."""
     for entry in activity:
-        entry["review"] = None
+        if review is not None:
+            entry["review"] = None
+        if labels is not None:
+            entry["evaluation"] = None
     if not any("ranked_new_ids" in row for row in raw):
         return False  # Early query logs measured yield but did not bind papers to queries.
-    error = "invalid research review attribution"
+    error = "invalid research query attribution"
     inherited: set[str] = set()
     if previous is not None:
         scope = manifest["brief"].get("scope", {})
@@ -163,8 +177,11 @@ def _attribute(
                 raise ValueError(error)
             credited.add(key)
         if entry["status"] in {"complete", "partial"}:
-            entry["review"] = {"ranked": len(ids), "dropped_by_limit": entry["new"] - len(ids),
-                               **review.counts(set(ids))}
+            if review is not None:
+                entry["review"] = {"ranked": len(ids), "dropped_by_limit": entry["new"] - len(ids),
+                                   **review.counts(set(ids))}
+            if labels is not None:
+                entry["evaluation"] = labels.counts(set(ids))
     # If the first snapshot is itself an extension, its parent may not be available.
     if previous is not None or "follow_up" not in manifest:
         for key, paper in papers.items():
@@ -347,9 +364,14 @@ def _step(before: Snapshot, after: Snapshot, queries: dict[str, str]) -> dict[st
     }
 
 
-def compare_research(roots: Sequence[Path], *, include_review: bool = False) -> dict[str, Any]:
+def compare_research(
+    roots: Sequence[Path], *, include_review: bool = False, labels_path: Path | None = None,
+) -> dict[str, Any]:
     if len(roots) < 2:
         raise ValueError("compare research requires at least two --run directories")
+    labels = ResearchLabels.load(labels_path) if labels_path is not None else None
+    evaluations = []
+    seen_relevant: set[str] = set()
     queries: dict[str, str] = {}
     steps = []
     seen: set[tuple[int, int] | Path] = set()
@@ -364,22 +386,37 @@ def compare_research(roots: Sequence[Path], *, include_review: bool = False) -> 
         if identity in seen:
             raise ValueError("each --run must name a different snapshot")
         seen.add(identity)
-        current = Snapshot.load(root, queries, include_review=include_review, previous=previous)
+        current = Snapshot.load(root, queries, include_review=include_review, previous=previous,
+                                labels=labels)
         activity.append(current.activity)
+        if labels is not None:
+            evaluations.append(labels.measure(current, index))
+        if (include_review or labels is not None) and not current.attributed:
+            unattributed.append(index)
         if current.review is not None:
             reviews.append({"run": index, "status": current.review.status,
                             "candidates": len(current.papers),
                             **current.review.counts(set(current.papers))})
-            if not current.attributed:
-                unattributed.append(index)
         if previous is not None:
             step = _step(previous, current, queries)
             if include_review:
                 step["selection_changes"] = _selection_changes(previous, current)
+            if labels is not None:
+                step["evaluation"] = labels.changes(previous, current, seen_relevant)
             steps.append(step)
+        if labels is not None:
+            seen_relevant.update(labels.positives.intersection(current.papers))
         previous = current
     result: dict[str, Any] = {"schema_version": 1, "status": "compared", "steps": steps,
                               "query_trends": _query_trends(activity, queries)}
     if include_review:
         result["review_trends"] = {"runs": reviews, "unattributed_runs": unattributed}
+    if labels is not None:
+        result["evaluation"] = {
+            "labels_sha256": labels.digest, "relevant_total": len(labels.positives),
+            "irrelevant_total": len(labels.negatives), "runs": evaluations,
+            "relevant_seen": len(seen_relevant),
+            "never_seen": len(labels.positives) - len(seen_relevant),
+            "unattributed_runs": unattributed,
+        }
     return sanitize_artifact_value(result)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +29,38 @@ from acquire_research_papers.research.state import research_candidate_id
 
 
 _ISSN = re.compile(r"\d{4}-\d{3}[\dXx]")
+
+
+def _provider_rows(rows: Iterable[CandidateMetadata]) -> tuple[CandidateMetadata, ...]:
+    """An empty object or text response must never become an empty success."""
+    if isinstance(rows, (Mapping, str, bytes, bytearray)):
+        raise ValueError("invalid research provider response")
+    return tuple(rows)
+
+
+def _check_candidate(row: CandidateMetadata) -> None:
+    """Check provider fields used by scope, merging, ranking and saved attribution."""
+    if not isinstance(row, CandidateMetadata):
+        raise ValueError("unexpected research candidate")
+    if (not all(isinstance(value, str) for value in (row.key, row.title, row.abstract, row.venue))
+            or any(value is not None and not isinstance(value, str)
+                   for value in (row.doi, row.official_url))
+            or not (row.title.strip() or row.doi or row.official_url)
+            or type(row.year) is not int or type(row.citation_count) is not int
+            or type(row.relevance_score) not in (int, float)):
+        raise ValueError("invalid research candidate")
+    if (not isinstance(row.provenance, dict)
+            or not isinstance(row.field_provenance, dict)
+            or not isinstance(row.source_records, (tuple, list))
+            or not all(isinstance(value, dict) for value in row.source_records)):
+        raise ValueError("invalid research provenance")
+    for items in (row.evidence_fields, row.authors, row.keywords,
+                  row.related_ids, *row.field_provenance.values()):
+        if not isinstance(items, (tuple, list)) or not all(isinstance(v, str) for v in items):
+            raise ValueError("invalid research metadata")
+    # Reject non-finite numbers and unserializable metadata while the responsible
+    # request is still known, before merging it into an otherwise valid record.
+    json.dumps(vars(row), sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 def _normalized(value: object) -> str:
@@ -316,9 +349,10 @@ class ResearchDiscoverer:
         def search(searcher, text: str) -> tuple[tuple[CandidateMetadata, ...], Exception | None]:
             try:
                 if isinstance(searcher, ScopedSearcher):
-                    return tuple(searcher.search(text, rows_per_query,
-                                                 searcher.request_for(search_scope))), None
-                return tuple(searcher(text, rows_per_query)), None
+                    rows = searcher.search(text, rows_per_query, searcher.request_for(search_scope))
+                else:
+                    rows = searcher(text, rows_per_query)
+                return _provider_rows(rows), None
             except Exception as exc:  # recorded by class name only
                 return (), exc
 
@@ -326,22 +360,26 @@ class ResearchDiscoverer:
             candidates: Iterable[CandidateMetadata], token: str, seed: str,
             direction: str, provider: str,
         ) -> Iterator[tuple[str, CandidateMetadata]]:
-            # A conflict invalidates this request's checkpoint, not its other rows.
+            # One bad row invalidates this request's checkpoint, not its other rows.
             # Only successfully merged candidates may add query routes or graph edges.
-            conflict = False
+            errors: set[str] = set()
             for candidate in candidates:
-                if not self.in_scope(candidate, research_scope):
-                    continue
-                key = candidate_identity(candidate)
                 try:
+                    _check_candidate(candidate)
+                    if not self.in_scope(candidate, research_scope):
+                        continue
+                    key = candidate_identity(candidate)
                     discovered[key] = merge_candidates(discovered.get(key), candidate)
                 except CandidateConflict:
-                    conflict = True
+                    errors.add("CandidateConflict")
+                    continue
+                except (TypeError, ValueError, AttributeError, OverflowError):
+                    errors.add("InvalidCandidate")
                     continue
                 yield key, candidate
-            if conflict:
-                diagnostics.append(GraphDiagnostic(seed, direction, provider, "CandidateConflict"))
-            else:
+            for error in sorted(errors):
+                diagnostics.append(GraphDiagnostic(seed, direction, provider, error))
+            if not errors:
                 completed.add(token)
 
         for query in plan.queries:
@@ -454,7 +492,7 @@ class ResearchDiscoverer:
                     attempted = True
                     attempts += 1
                     try:
-                        expanded = tuple(expander(seed, direction, graph_limit))
+                        expanded = _provider_rows(expander(seed, direction, graph_limit))
                     except Exception as exc:
                         failed += 1
                         diagnostics.append(

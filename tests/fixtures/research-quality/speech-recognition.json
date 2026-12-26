@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "question_type": "related-work",
+  "research_question": "Streaming speech recognition",
+  "labels": [
+    {"doi": "10.1000/streaming", "relevant": true},
+    {"doi": "10.1000/online", "relevant": true},
+    {"doi": "10.1000/incremental", "relevant": true},
+    {"doi": "10.1000/offline", "relevant": false}
+  ]
+}

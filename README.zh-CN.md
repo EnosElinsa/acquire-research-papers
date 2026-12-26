@@ -140,6 +140,7 @@ arp evidence research --run <research-run> --records <evidence-review.jsonl>
 
 - `discover research` 使用 Crossref 以及已配置的 Semantic Scholar/OpenAlex 搜索，并把有边界的引用图扩展写入 `citation-graph.json`。`search-saturation.json` 记录最后几轮查询和引用图步骤是否仍在新增论文，其中的信号说明是否需要扩大 brief 或引用图。发现阶段返回 `status: review_required`。
 - 要扩大同一问题的检索范围，运行 `arp discover research --brief wider.yaml --extend <research-run>`。程序会重试失败请求，把新检索结果与已核验的候选合并。在返回的 `run_manifest` 所在目录评审新快照，原来的冻结选集保持不变。用 `arp compare research --run run-1 --run run-2` 离线比较相邻快照。开发版可加 `--include-review`，逐轮查看每条查询带来的新论文中有多少进入候选排名、多少最终入选。
+- 有独立标注时，开发版可在同一命令中加 [`--labels labels.json`](https://enoselinsa.github.io/acquire-research-papers/zh/research/#evaluate-searches)，检查有多少相关论文进入或退出排名，以及还有多少候选未标注。
 - `review research` 要求当前 Agent 对每个哈希绑定候选明确给出 include/exclude 决定，然后冻结需要全文核验的最相近论文。
 - `acquire research` 复用正式出版社获取流程，并通过 MinerU 缓存解析已核验 PDF。
 - `evidence research` 校验论文 ID、哈希、claim、位置和摘录后写出报告；`--export-csv` 增加 `papers.csv` 和 `claim-coverage.csv`。

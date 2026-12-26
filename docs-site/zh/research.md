@@ -111,6 +111,50 @@ arp compare research --run run-1 --run run-2 --include-review --result-file impa
 
 请将评审输入保存在独立文件中。续审时会用已有哈希核验评审记录、研究问题和候选快照。选集冻结后，重复提交相同决定不会改写文件。冻结文件缺失或不一致时，请恢复整套快照，或在新运行中重新评审。写入报错时程序会尝试恢复上次评审。断电或存储持续故障仍需依靠备份。
 
+### 检索是否找到了更多相关论文（开发版，尚未发布） {#evaluate-searches}
+
+为同一个问题准备一份固定的独立标注，`question_type` 和 `research_question` 必须与快照完全一致。记得加入每轮都漏掉的已知相关论文。只用自己选中的论文做标注，可能高估精确率和召回率。用 UTF-8 保存为 `labels.json`，与运行目录和输出文件分开。以下示例使用四条合成标注。
+
+```json
+{
+  "schema_version": 1,
+  "question_type": "related-work",
+  "research_question": "Streaming speech recognition",
+  "labels": [
+    {"doi": "10.1000/streaming", "relevant": true},
+    {"doi": "10.1000/online", "relevant": true},
+    {"doi": "10.1000/incremental", "relevant": true},
+    {"doi": "10.1000/offline", "relevant": false}
+  ]
+}
+```
+
+```text
+arp schema research-labels.schema.json
+arp compare research --run run-1 --run run-2 --labels labels.json --result-file quality.json
+```
+
+每条记录填写一个不带链接前缀的 DOI，或从候选快照复制 24 位小写十六进制 `candidate_id`。没有 DOI 的论文也可按 ID 标注。同一篇论文用两种形式重复标注时，程序会报错。报告中的 `labels_sha256` 可用于核对标注文件。
+
+先看 `evaluation.runs`。每轮按排名截断后保存的候选计算。假设候选中有一篇已标注相关、一篇已标注不相关，另有两篇未标注，使用上面的标注文件可得以下结果。
+
+| 指标 | 算法 | 示例 |
+| --- | --- | --- |
+| `judged_fraction` 标注覆盖率 | 已标注候选数 / 全部候选数 | 2/4 |
+| `precision` 精确率 | 相关候选数 / 已标注候选数 | 1/2 |
+| `recall` 标注集召回率 | 相关候选数 / 标注集中的相关论文总数 | 1/3 |
+| `missed` 漏掉的相关论文数 | 标注集中未进入本轮排名的相关论文数 | 2 |
+
+分母为零时返回 `null`。解读结果时还要看未标注数 `unjudged` 和摘要缺失率 `missing_abstract_rate`。`sources` 按合并后的来源记录分组，同一篇论文可能出现在多个组中，缺少来源时显示 `source: null`。分组包括从前几轮继承的元数据，不能据此判断某个来源单独检索的表现。
+
+- 对比 `steps[].evaluation` 的 `relevant_added` 和 `relevant_removed`。相关论文回归排名会计入新增，只有在所给快照中首次出现时才计入 `relevant_first_seen`。留意 `scope_changed`、检索深度、排名上限和来源失败情况。即使筛选范围变化，召回率的分母也保持不变。
+- `evaluation.relevant_seen` 统计所有输入排名中出现过的相关论文，跨轮去重。`never_seen` 表示从未进入排名的相关论文数。`query_trends.queries[].rounds[].evaluation` 只统计本轮由该查询最先发现且进入排名的论文。没有归属记录、检索失败或全部复用时显示 `null`，仍可评估整轮排名。
+- 加上 `--include-review` 可在选集冻结后评估 `selection`。`review_comparison` 只对既有明确评审决定又有独立标注的论文计算分歧率。不加该选项时命令不读取评审。
+
+[两组合成回归样例](https://github.com/EnosElinsa/acquire-research-papers/blob/main/tests/integration/test_research_quality_cases.py)分别展示了固定排名上限时相关论文被挤出、重试后找回相关论文的情况。指标只适用于所给标注集，不能外推到全部文献。
+
+开发版遇到异常检索或引文结果时，会保留同批有效记录，扩展时重试受影响的请求。空快照或被截断的快照不会阻止重试。若怀疑旧版曾将错误记为成功，请去掉 `--extend`，换新目录重新检索。
+
 ## 参考
 
 完整的 Agent 契约（包括评审和证据记录的 schema）见 [skill 的 research 参考](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/research-mode.md)。

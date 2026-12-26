@@ -34,8 +34,13 @@ def validate_record(value: Mapping[str, Any], schema_name: str) -> None:
         raise ValueError(f"{location or '$'}: {error.message}")
 
 
+def research_identity_id(identity: str) -> str:
+    """Map the canonical discovery identity to the ID used by stored packets and labels."""
+    return sha256_bytes(identity.encode("utf-8"))[:24]
+
+
 def research_candidate_id(candidate: CandidateMetadata) -> str:
-    return sha256_bytes(candidate_identity(candidate).encode("utf-8"))[:24]
+    return research_identity_id(candidate_identity(candidate))
 
 
 def candidate_packet(candidate: CandidateMetadata) -> dict[str, Any]:

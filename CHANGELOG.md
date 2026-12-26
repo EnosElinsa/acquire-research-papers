@@ -4,6 +4,9 @@ All notable changes to this project are recorded here, newest first. Versions fo
 
 ## Unreleased
 
+- Compare saved research rankings with independent relevance labels using `--labels`. Report judged precision, recall against the supplied set, unjudged candidates and changes in relevant papers. Add `--include-review` to check reviewed selections and disagreement.
+- Keep valid results when a research provider returns malformed entries. Retry failed searches and citation lookups, and ignore stray completion records in empty or truncated snapshots.
+
 - Add `arp compare research --include-review` to trace first query hits through ranking and review. Report changes between frozen selections and keep missing measurements separate from zero results.
 - Verify partial research reviews before resuming. Keep frozen decisions read-only, detect missing selections and attempt to restore the previous review on write failure.
 - Preserve completed keywords and venue years across enrichment errors and provider outages. Retry ambiguous query batches and reject inconsistent checkpoints.

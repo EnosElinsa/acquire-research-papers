@@ -22,7 +22,7 @@ SCHEMA_FILES = (
     "identity.schema.json", "metadata-snapshot.schema.json", "artifact-reference.schema.json",
     "operation-result.schema.json", "capability-review.schema.json",
     "capability-evidence-review.schema.json",
-    "run-context.schema.json",
+    "run-context.schema.json", "research-labels.schema.json",
 )
 SKILL_FILES = (
     "SKILL.md", "agents/openai.yaml", "scripts/arp.py", "runtime.json",

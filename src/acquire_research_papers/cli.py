@@ -159,7 +159,7 @@ def _check_result_file(
 
     for name in ("env_file", "input_file", "pdf", "bibtex", "selection", "spec", "brief",
                  "decisions", "records", "metadata", "chapters", "plan", "plan_option", "output",
-                 "left", "right", "expected", "parse_result", "input", "contract"):
+                 "left", "right", "expected", "parse_result", "input", "contract", "labels"):
         value = getattr(args, name, None)
         if isinstance(value, Path):
             protect(value, "--" + name.removesuffix("_option").replace("_", "-"))

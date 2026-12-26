@@ -55,7 +55,8 @@ class PriorDiscovery:
             calls = graph.get("completed_requests", [])
             if not isinstance(calls, list) or not all(isinstance(k, str) for k in calls):
                 raise ValueError("invalid research request history")
-            completed = frozenset(calls)
+            if packets:
+                completed = frozenset(calls)
         saturation = None
         if "search_saturation_sha256" in manifest and (
             brief.get("scope", {}) == previous.get("scope", {})
@@ -63,6 +64,16 @@ class PriorDiscovery:
             saturation = json.loads((root / "search-saturation.json").read_text(encoding="utf-8"))
             if not isinstance(saturation, dict):
                 raise ValueError("invalid search saturation record")
+            signals = saturation.get("signals")
+            actions = saturation.get("next_actions", [])
+            if (not isinstance(signals, list) or not all(isinstance(v, str) for v in signals)
+                    or not isinstance(actions, list) or not all(
+                        isinstance(item, dict) and isinstance(item.get("action"), str)
+                        and isinstance(item.get("reason"), str) for item in actions
+                    )):
+                raise ValueError("invalid search saturation record")
+            if "candidate_limit_reached" in signals:
+                completed = frozenset()
         return cls(tuple(CandidateMetadata.from_dict(p["candidate"]) for p in packets),
                    completed, manifest["brief_sha256"], manifest["candidates_sha256"],
                    discovery_hash(manifest), saturation)

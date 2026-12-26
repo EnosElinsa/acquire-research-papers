@@ -130,6 +130,8 @@ def register(subparsers, *, discover_modes, review_modes, evidence_modes, acquir
     compare = subparsers.add_parser("compare", help="compare saved research snapshots offline")
     modes = compare.add_subparsers(dest="compare_mode", required=True)
     research = modes.add_parser("research", help="compare consecutive --extend snapshots")
+    research.add_argument("--labels", type=Path, metavar="FILE",
+                          help="evaluate rankings against independent research labels (JSON)")
     research.add_argument("--include-review", action="store_true",
                           help="verify reviews and compare query contributions to frozen selections")
     research.add_argument("--run", type=Path, dest="runs", action="append", required=True,
@@ -330,7 +332,7 @@ def _check_paths(args, paths, inputs: list[Path], output: Path | None, run: Path
 def dispatch(args, *, application=None) -> dict:
     if args.command == "compare":
         from acquire_research_papers.research.comparison import compare_research
-        return compare_research(args.runs, include_review=args.include_review)
+        return compare_research(args.runs, include_review=args.include_review, labels_path=args.labels)
 
     from acquire_research_papers import configuration_commands as config
     from acquire_research_papers.cli import Application
