@@ -10,14 +10,27 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+
+import httpx
 
 from jsonschema.validators import validator_for
 
 from acquire_research_papers import __version__
 from acquire_research_papers.file_credentials import API_KEYS, CredentialManager
+from acquire_research_papers.network import direct_mounts, transport_reason
 from acquire_research_papers.paths import AppPaths
 from acquire_research_papers.schema_resources import SCHEMA_ROOT
+
+# Public landing pages only. Do not follow redirects or send credentials.
+_PROBES = {
+    "crossref": "https://api.crossref.org/works?rows=0",
+    "doi": "https://doi.org/10.24963/ijcai.2023/1",
+    "ijcai": "https://ijcai.org/proceedings/2023/1",
+    "ijcai-www": "https://www.ijcai.org/proceedings/2023/1",
+    "springer": "https://link.springer.com/article/10.1007/s10994-021-06119-y",
+    "cvf": "https://openaccess.thecvf.com/",
+}
 
 HOSTS = {
     "codex": (".agents", "codex"),
@@ -45,8 +58,8 @@ def register(subparsers) -> None:
     parser.add_argument("--project-root", type=Path)
     parser.add_argument("--check-host-version", action="store_true",
                         help="run the selected host executable with --version")
-    parser.add_argument("--remote-check", action="store_true",
-                        help="probe public Crossref reachability without credentials")
+    parser.add_argument("--remote-check", nargs="?", const="crossref", choices=tuple(_PROBES),
+                        help="check one public endpoint without API keys (default: crossref)")
 
 
 def _skill(path: Path) -> dict:
@@ -186,18 +199,35 @@ def _ieee_profile_configured(paths: AppPaths) -> bool:
         return False
 
 
-def _remote(enabled: bool) -> dict:
-    if not enabled:
+def _remote(provider: str | None) -> dict:
+    if not provider:
         return {"status": "unknown", "checked": False}
+    url = _PROBES[provider]
+    host = urlsplit(url).hostname
+    mounts = direct_mounts()
+    report = {"status": "unavailable", "checked": True, "provider": provider, "host": host,
+              "route": "direct" if f"all://{host}" in mounts else "system"}
     try:
-        request = Request("https://api.crossref.org/works?rows=0",
-                          headers={"User-Agent": "acquire-research-papers-doctor"})
-        with urlopen(request, timeout=10) as response:
-            status = response.status
-        return {"status": "reachable" if 200 <= status < 300 else "unavailable",
-                "checked": True, "provider": "crossref", "http_status": status}
-    except Exception:
-        return {"status": "unavailable", "checked": True, "provider": "crossref"}
+        with httpx.Client(mounts=mounts, timeout=10, follow_redirects=False,
+                          headers={"User-Agent": f"acquire-research-papers/{__version__}"}) as client:
+            with client.stream("GET", url) as response:
+                status = response.status_code
+    except (httpx.HTTPError, OSError) as exc:
+        return {**report, "reason": transport_reason(exc)}
+    except (ValueError, ImportError):
+        return {**report, "reason": "client_configuration_error"}
+    report["http_status"] = status
+    if 200 <= status < 300:
+        report["status"] = "reachable"
+    elif 300 <= status < 400:
+        report["status"] = "redirect"
+    elif status in {401, 403}:
+        report["reason"] = "access_required"
+    elif status == 429:
+        report["reason"] = "rate_limited"
+    else:
+        report["reason"] = "http_error"
+    return report
 
 
 def _platform_information() -> dict:

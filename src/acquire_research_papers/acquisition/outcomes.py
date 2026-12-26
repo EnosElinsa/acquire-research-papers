@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -15,7 +14,7 @@ from acquire_research_papers.acquisition.base import (
 )
 from acquire_research_papers.artifacts import InvalidPdfError
 from acquire_research_papers.bibliography import BibMissing, MetadataMismatch
-from acquire_research_papers.http import HttpStatusError, NetworkTransient, RateLimited
+from acquire_research_papers.http import HttpStatusError, NetworkTransient, RateLimited, request_host
 from acquire_research_papers.resolver import AmbiguousInput, UnsupportedPublisher
 
 
@@ -74,13 +73,6 @@ def is_ieee_access_phase(phase: str) -> bool:
     return phase in IEEE_ACCESS_PHASES
 
 
-def _host(url: str) -> str:
-    try:
-        return urlsplit(url).hostname or "unknown host"
-    except ValueError:
-        return "unknown host"
-
-
 def failure_outcome(error: BaseException) -> dict[str, Any]:
     """Classify one acquisition failure without exposing URLs, queries, or credentials."""
     if isinstance(error, UnsupportedPublisher):
@@ -104,7 +96,7 @@ def failure_outcome(error: BaseException) -> dict[str, Any]:
             outcome[PAUSE_HOST] = True
         return outcome
     if isinstance(error, RateLimited):
-        return {"error_code": "rate_limited", "message": f"HTTP 429 from {_host(error.url)}"}
+        return {"error_code": "rate_limited", "message": f"HTTP 429 from {request_host(error.url)}"}
     if isinstance(error, NetworkTransient):
         return {"error_code": "network_transient", "message": str(error)}
     if isinstance(error, httpx.TransportError):
@@ -120,7 +112,7 @@ def failure_outcome(error: BaseException) -> dict[str, Any]:
             code = "access_required"
         else:
             code = "contract_error"
-        message = f"HTTP {status} from {_host(error.url)}"
+        message = f"HTTP {status} from {request_host(error.url)}"
         if code == "network_transient":
             # E.g. AAAI's citation export answered 520 for every client in Nov 2026 while its
             # pages and PDFs worked: a server fault on the publisher's side, not a refusal.

@@ -34,6 +34,7 @@ class FixtureServer:
 
 _REAL_ENVIRONMENT_VARIABLES = (
     "ARP_CONFIG_ROOT",
+    "ARP_DIRECT_HOSTS",
     "ARP_DATA_ROOT",
     "ARP_RUNTIME_ROOT",
     "ARP_ENV_FILE",

@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 
+import httpx
 import pytest
 
 from acquire_research_papers.acquisition.adapters import ieee
@@ -47,7 +48,7 @@ def test_doctor_is_local_and_does_not_claim_host_load_or_entitlement(tmp_path, m
     module = subject()
     monkeypatch.setenv("ARP_CONFIG_ROOT", str(tmp_path / "config"))
     monkeypatch.setenv("ARP_DATA_ROOT", str(tmp_path / "data"))
-    monkeypatch.setattr(module, "urlopen", lambda *a, **k: pytest.fail("unexpected network"))
+    monkeypatch.setattr(httpx.Client, "send", lambda *a, **k: pytest.fail("unexpected network"))
     monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: pytest.fail("unexpected process"))
     monkeypatch.setattr(module.platform, "uname", lambda: pytest.fail("process-capable platform API"))
     report = module.dispatch(arguments("doctor", "--host", "kiro-cli", "--skill-directory",
@@ -180,16 +181,13 @@ def test_doctor_remote_probe_requires_opt_in_and_has_no_credentials(tmp_path, mo
     module = subject()
     monkeypatch.setenv("ARP_CONFIG_ROOT", str(tmp_path / "config"))
     monkeypatch.setenv("ARP_DATA_ROOT", str(tmp_path / "data"))
-    class Response:
-        status = 200
-        def __enter__(self): return self
-        def __exit__(self, *args): return False
-    def request(value, *, timeout):
-        assert value.full_url == "https://api.crossref.org/works?rows=0"
-        assert value.get_header("Authorization") is None
-        assert timeout == 10
-        return Response()
-    monkeypatch.setattr(module, "urlopen", request)
+    def send(client, request, **kwargs):
+        assert str(request.url) == "https://api.crossref.org/works?rows=0"
+        assert not {"authorization", "x-api-key", "cookie"} & set(request.headers)
+        assert client.timeout.connect == client.timeout.read == 10
+        assert not client.follow_redirects
+        return httpx.Response(200, request=request)
+    monkeypatch.setattr(httpx.Client, "send", send)
     report = module.dispatch(arguments("doctor", "--host", "codex", "--skill-directory",
                                        str(skill(tmp_path)), "--remote-check"))
     assert report["remote"]["status"] == "reachable"
@@ -215,12 +213,39 @@ def test_failed_remote_check_does_not_expose_exception_values(tmp_path, monkeypa
     monkeypatch.setenv("ARP_DATA_ROOT", str(tmp_path / "data"))
     def failure(*args, **kwargs):
         raise OSError("secret-sentinel https://private.example/?token=hidden")
-    monkeypatch.setattr(subject(), "urlopen", failure)
+    monkeypatch.setattr(httpx.Client, "send", failure)
     report = subject().dispatch(arguments("doctor", "--host", "codex", "--skill-directory",
                                           str(skill(tmp_path)), "--remote-check"))
     assert report["remote"]["status"] == "unavailable"
     assert "secret-sentinel" not in json.dumps(report)
     assert "private.example" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(("status", "state", "reason"), [
+    (302, "redirect", None), (403, "unavailable", "access_required"),
+    (429, "unavailable", "rate_limited"), (503, "unavailable", "http_error"),
+])
+def test_doctor_reports_one_public_response_without_following_or_retrying(
+    monkeypatch, status, state, reason,
+):
+    calls = []
+    def send(client, request, **kwargs):
+        calls.append(request.url.host)
+        return httpx.Response(status, request=request, headers={
+            "location": "https://example.org/?token=secret-sentinel"})
+    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setenv("ARP_DIRECT_HOSTS", "link.springer.com")
+    probe = arguments("doctor", "--agent-host", "codex", "--remote-check", "springer")
+    report = subject()._remote(probe.remote_check)
+    assert calls == ["link.springer.com"]
+    assert report["status"] == state and report.get("reason") == reason
+    assert report["route"] == "direct" and report["http_status"] == status
+    assert "secret-sentinel" not in json.dumps(report)
+
+
+def test_doctor_only_accepts_known_probes():
+    with pytest.raises(SystemExit):
+        arguments("doctor", "--agent-host", "codex", "--remote-check", "https://example.org")
 
 
 def test_agent_host_is_the_same_option_as_host():

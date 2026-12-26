@@ -34,6 +34,19 @@ Crossref answers requests that carry a contact address from its faster polite po
 
 API precedence is explicit process environment → one selected file; file selection is `--env-file` → `ARP_ENV_FILE` → default `.env`. There is no upward search, implicit dotenv merging, shell execution, or interpolation. Each command reads a snapshot; empty values are unconfigured. Institutions read only their selected profile file. Existing DPAPI installations stay legacy; explicit `arp config migrate --from dpapi` runs on the original Windows account, preserves the source, reports conflicting key names, and never overwrites conflicts. See [configuration details](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/credentials-and-cache.md).
 
+## Check a connection {#network}
+
+In the development CLI, run `uv run arp doctor --agent-host codex --remote-check` for Crossref. Append `doi`, `ijcai`, `ijcai-www`, `springer` or `cvf` to select one other public endpoint. The check makes one GET without API credentials, stops at redirects and reports the HTTP status or a connection error. It does not test access to a PDF. Without `--remote-check` the doctor stays offline.
+
+`route: system` uses the HTTP client's normal environment and platform settings. It does not confirm that a proxy handled the request. To test an exact host directly, set `ARP_DIRECT_HOSTS` to a comma-separated list for one process. If the connection is more reliable and direct access is appropriate on your network, add this section to the existing `config.toml` shown by `arp config path`.
+
+```toml
+[network]
+direct_hosts = ["api.crossref.org"]
+```
+
+`route: direct` identifies this explicit override. Remove the entry to restore normal routing. `ARP_DIRECT_HOSTS` replaces the file list when set, including an empty list for an empty value. Use host names without wildcards, schemes, credentials or ports. These settings apply to Python HTTP requests including DOI resolution. They preserve certificate verification, leave other hosts and browser settings alone and never switch routes in response to an error. For 401 or 403 check access, for 429 wait, and for 5xx retry later.
+
 ## Named institution profiles
 
 The examples use `arp` as shorthand for `python <skill-directory>/scripts/arp.py`.

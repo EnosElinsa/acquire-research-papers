@@ -34,6 +34,19 @@ python "$skill/scripts/arp.py" config status
 
 API 优先级为显式进程环境 → 一个选定文件；文件选择为 `--env-file` → `ARP_ENV_FILE` → 默认 `.env`。不向上搜索、不隐式合并、不执行 shell、不插值，每命令读取一次快照，空值表示未配置。院校仅读取当前 profile 文件。已有 DPAPI 安装保持旧后端；在原 Windows 账户执行 `arp config migrate --from dpapi` 才显式迁移，保留原存储，仅报告冲突键名且不覆盖。详见[配置说明](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/credentials-and-cache.md)。
 
+## 诊断连接 {#network}
+
+在开发版项目目录运行 `uv run arp doctor --agent-host codex --remote-check`，默认检查 Crossref。也可以在末尾加上 `doi`、`ijcai`、`ijcai-www`、`springer` 或 `cvf`，每次只检查一个公开地址。命令仅发出一次 GET，不附带 API 凭据，不跟随重定向，报告 HTTP 状态或连接错误。连通测试不能证明有权下载 PDF。不加 `--remote-check` 时只做本地检查。
+
+`route: system` 表示沿用 HTTP 客户端的环境变量和系统设置，无法据此断定请求经过了代理。要单次对照直连效果，可以仅为本次进程设置 `ARP_DIRECT_HOSTS`，多个域名用英文逗号分隔。确认直连更稳定且符合当前网络要求后，在 `arp config path` 指示的现有 `config.toml` 中添加以下配置。
+
+```toml
+[network]
+direct_hosts = ["api.crossref.org"]
+```
+
+`route: direct` 表示命中了这项直连设置。删除该条目即可恢复默认。设置 `ARP_DIRECT_HOSTS` 时以环境变量替代文件列表，空字符串表示清空列表。仅填写完整主机名，不要附带通配符、协议、凭据或端口。该配置作用于 Python HTTP 客户端及 DOI 解析，保留证书验证，不改变其他站点或浏览器设置，也不会因请求失败而自动切换线路。遇到 401 或 403 请核实访问权限，遇到 429 请等待，遇到 5xx 可稍后重试。
+
 ## 命名院校档案
 
 下列 `arp` 是 `python <skill-directory>/scripts/arp.py` 的简写。

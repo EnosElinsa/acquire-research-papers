@@ -9,6 +9,14 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from acquire_research_papers import __version__
+from acquire_research_papers.network import direct_mounts, transport_reason
+
+
+def request_host(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or "unknown host"
+    except ValueError:
+        return "unknown host"
 
 
 class HostBoundaryError(ValueError):
@@ -17,7 +25,7 @@ class HostBoundaryError(ValueError):
 
 class HttpStatusError(RuntimeError):
     def __init__(self, status_code: int, url: str, *, bot_challenge: bool = False) -> None:
-        super().__init__(f"HTTP {status_code} for {url}")
+        super().__init__(f"HTTP {status_code} for {request_host(url)}")
         self.status_code = status_code
         self.url = url
         # The site answered with a bot check (e.g. Cloudflare) rather than an access decision.
@@ -90,6 +98,7 @@ class SafeHttpClient:
             timeout=httpx.Timeout(timeout),
             headers={"User-Agent": user_agent or f"acquire-research-papers/{__version__}"},
             trust_env=trust_env,
+            mounts=direct_mounts() if trust_env else None,
         )
 
     def close(self) -> None:
@@ -98,7 +107,7 @@ class SafeHttpClient:
     def _hostname(self, url: str) -> str:
         parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            raise HostBoundaryError(f"unsupported request URL: {url}")
+            raise HostBoundaryError("unsupported request URL")
         hostname = parsed.hostname.casefold().rstrip(".")
         if hostname not in self.allowed_hosts:
             raise HostBoundaryError(f"host is outside adapter boundary: {hostname}")
@@ -119,7 +128,9 @@ class SafeHttpClient:
             except httpx.TransportError as exc:
                 last_error = exc
                 if attempt == retries:
-                    raise NetworkTransient(f"network retries exhausted for {url}") from exc
+                    raise NetworkTransient(
+                        f"network retries exhausted for {request_host(url)} ({transport_reason(exc)})"
+                    ) from exc
                 self._sleeper(self.backoff_seconds * (2**attempt))
                 continue
             if response.status_code == 429:
@@ -141,7 +152,7 @@ class SafeHttpClient:
                     bot_challenge=response.headers.get("cf-mitigated", "").casefold() == "challenge",
                 )
             return response
-        raise NetworkTransient(f"network retries exhausted for {url}") from last_error
+        raise NetworkTransient(f"network retries exhausted for {request_host(url)}") from last_error
 
     def request(
         self,

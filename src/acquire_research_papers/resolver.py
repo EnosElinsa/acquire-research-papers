@@ -14,6 +14,7 @@ from acquire_research_papers.acquisition.base import AcquiredPair, SourceAdapter
 from acquire_research_papers.acquisition.router import AdapterRouter, canonical_landing_url
 from acquire_research_papers.http import NetworkTransient, RateLimited
 from acquire_research_papers.models import DOI_HOSTS, doi_reference, normalize_doi
+from acquire_research_papers.network import direct_mounts, transport_reason
 
 
 class AmbiguousInput(ValueError):
@@ -59,7 +60,9 @@ class DoiRedirectResolver:
                 response = client.get(url, headers={"Accept": "text/html"})
             except httpx.TransportError as exc:
                 if attempt == self.retries:
-                    raise NetworkTransient("DOI resolver network retries exhausted") from exc
+                    raise NetworkTransient(
+                        f"DOI resolver network retries exhausted ({transport_reason(exc)})"
+                    ) from exc
                 self._sleeper(self.backoff_seconds * (2**attempt))
                 continue
             if response.status_code == 429:
@@ -83,6 +86,7 @@ class DoiRedirectResolver:
         url = urljoin(self.endpoint, quote(normalized, safe="/"))
         with httpx.Client(
             follow_redirects=False,
+            mounts=direct_mounts(),
             timeout=self.timeout,
             headers={"User-Agent": f"acquire-research-papers/{__version__}"},
         ) as client:
