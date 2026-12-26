@@ -23,7 +23,7 @@ def job(tmp_path, monkeypatch):
     monkeypatch.setenv("ARP_DATA_ROOT", str(tmp_path / "data"))
     monkeypatch.setenv("ARP_CONFIG_ROOT", str(tmp_path / "config"))
     monkeypatch.setattr(retry, "utc_now", lambda: NOW)
-    root = tmp_path / "job"
+    root = tmp_path / "private" / "job"
     index = AppPaths.default().runs.parent / jobs.INDEX_FILE
     jobs.start(root, "fetch", ["fetch", "--input-file", "private-input.txt"], index=index,
                popen=lambda *a, **kw: type("Child", (), {"pid": os.getpid()})())
@@ -37,6 +37,12 @@ def finish(root, result):
 
 def timing(row):
     return {key: row[key] for key in TIMING if key in row}
+
+
+def assert_summary_omits_inputs(summary, root):
+    # macOS resolves temporary directories under /private/var.
+    assert summary["job"] == str(root.resolve())
+    assert "private" not in json.dumps({k: v for k, v in summary.items() if k != "job"})
 
 
 def test_commands_recalculate_countdown_read_only_and_keep_original_result(
@@ -64,7 +70,7 @@ def test_commands_recalculate_countdown_read_only_and_keep_original_result(
         assert report["result"] == result
         assert run_cli(["job", "list"]) == 0
         summary, = json.loads(capsys.readouterr().out)["jobs"]
-        assert "private" not in json.dumps(summary)
+        assert_summary_omits_inputs(summary, root)
         assert timing(report) == timing(summary) == {
             "next_retry_at": expected, "retry_in_seconds": seconds, "retry_due": due,
         }
@@ -102,7 +108,7 @@ def test_invalid_or_missing_time_does_not_break_or_pollute_job_list(job, invalid
     row, = jobs.list_jobs(index)["jobs"]
     assert not timing(row) and not timing(report)
     assert report["result"] == result
-    assert "private" not in json.dumps(row)
+    assert_summary_omits_inputs(row, root)
 
 
 def test_corpus_summary_keeps_later_limits_without_reading_a_ledger(job, monkeypatch):
