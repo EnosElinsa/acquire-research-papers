@@ -8,8 +8,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from acquire_research_papers import __version__
-from acquire_research_papers.network import direct_mounts, transport_reason
+from acquire_research_papers.network import current_network, transport_reason
 
 
 def request_host(url: str) -> str:
@@ -93,16 +92,14 @@ class SafeHttpClient:
         self.retries = retries
         self.backoff_seconds = backoff_seconds
         self._sleeper = sleeper
-        self._client = httpx.Client(
-            follow_redirects=False,
-            timeout=httpx.Timeout(timeout),
-            headers={"User-Agent": user_agent or f"acquire-research-papers/{__version__}"},
-            trust_env=trust_env,
-            mounts=direct_mounts() if trust_env else None,
-        )
+        self._network = current_network()
+        self._client = self._network.client(
+            timeout=timeout, user_agent=user_agent, trust_env=trust_env)
+        self._network.clients.add(self._client)
 
     def close(self) -> None:
         self._client.close()
+        self._network.clients.discard(self._client)
 
     def _hostname(self, url: str) -> str:
         parsed = urlsplit(url)

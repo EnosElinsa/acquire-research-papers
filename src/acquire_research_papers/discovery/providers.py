@@ -5,7 +5,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from acquire_research_papers.discovery.contracts import (
     CandidateMetadata,
@@ -18,6 +18,7 @@ from acquire_research_papers.discovery.contracts import (
     QueryFilters,
     VenueScope,
 )
+from acquire_research_papers.discovery.coordinator import CandidateConflict, merge_candidates
 from acquire_research_papers.http import HttpStatusError, NetworkTransient, RateLimited
 from acquire_research_papers.models import normalize_doi
 
@@ -30,6 +31,59 @@ def crossref_scope(venue: VenueScope) -> dict:
         "identifier": "issn" if venue.issn else "collection_doi" if venue.collection_doi else "container_title",
         "diagnostic": None if available else "exact_identifier_required",
     }
+
+
+@dataclass
+class _VenuePages:
+    """Track one collection or source. A cursor may stay the same as results advance."""
+
+    venue: str
+    identity: Callable[[CandidateMetadata], str | None]
+    positions: dict[str, int] = field(default_factory=dict)
+    expected: int | None = None
+
+    def collect(self, page: CandidatePage, candidates: list[CandidateMetadata]) -> str:
+        # A later page can omit or lower the advertised count. Neither proves coverage.
+        if page.total_results is not None:
+            self.expected = max(self.expected or 0, page.total_results)
+        before = len(self.positions)
+        error = ""
+        for candidate in page.candidates:
+            identifier = self.identity(candidate)
+            record = replace(candidate, venue=self.venue, provenance={
+                **candidate.provenance, "reported_venue": candidate.venue,
+            })
+            if not identifier:
+                error = error or "missing_source_id"
+                candidates.append(record)
+            elif identifier in self.positions:
+                # An overlapping page can supply an abstract missing from the first one.
+                index = self.positions[identifier]
+                try:
+                    candidates[index] = merge_candidates(candidates[index], record)
+                except CandidateConflict:
+                    error = error or "identity_conflict"
+            else:
+                self.positions[identifier] = len(candidates)
+                candidates.append(record)
+        if error:
+            return error
+        if page.candidates and len(self.positions) == before:
+            return "repeated_page"
+        if self.expected is not None and len(self.positions) >= self.expected:
+            return "complete"
+        if not page.candidates or not page.next_cursor:
+            return "complete" if self.expected is None else "incomplete_pagination"
+        return "continue"
+
+    def message(self, code: str) -> str:
+        if code == "identity_conflict":
+            return "returned conflicting metadata for one source identifier"
+        if code == "missing_source_id":
+            return "returned records without a source identifier"
+        if code == "repeated_page":
+            return "returned a repeated result page"
+        return f"returned {len(self.positions)} distinct records of {self.expected} expected"
 
 
 @dataclass(frozen=True)
@@ -135,10 +189,7 @@ class CrossrefVenueDiscoveryProvider:
                         filters["container-title"] = venue.name
                         query = ""
                     cursor = "*"
-                    seen_pages: set[
-                        tuple[tuple[str, str, str, int, str], ...]
-                    ] = set()
-                    enumeration_records = 0
+                    enumeration = _VenuePages(venue.name, lambda item: normalize_doi(item.doi))
                     while True:
                         try:
                             page = self.searcher(
@@ -178,56 +229,26 @@ class CrossrefVenueDiscoveryProvider:
                             break
 
                         pages_fetched += 1
-                        if not page.candidates:
+                        outcome = enumeration.collect(page, candidates)
+                        if outcome == "complete":
                             completed_enumerations += 1
                             break
-                        page_candidates = page.candidates
-                        if venue.issn or collection_doi or filters.get("container-title"):
-                            page_candidates = tuple(
-                                replace(
-                                    candidate,
-                                    venue=venue.name,
-                                    provenance={
-                                        **candidate.provenance,
-                                        "reported_venue": candidate.venue,
-                                    },
-                                )
-                                for candidate in page.candidates
-                            )
-                        page_identity = tuple(
-                            (
-                                (normalize_doi(candidate.doi) or "") if candidate.doi else "",
-                                candidate.key,
-                                candidate.title,
-                                candidate.year,
-                                candidate.venue,
-                            )
-                            for candidate in page_candidates
-                        )
-                        if page_identity in seen_pages:
-                            first_error = first_error or "repeated_page"
+                        if outcome != "continue":
+                            first_error = first_error or outcome
                             resume_cursor = resume_cursor or page.next_cursor
                             diagnostics.append(
                                 self._diagnostic(
-                                    error_code="repeated_page",
-                                    message="Crossref returned a repeated result page",
+                                    error_code=outcome,
+                                    message=f"Crossref {enumeration.message(outcome)}",
                                     venue=venue.name,
                                     year=year,
+                                    retryable=True,
                                 )
                             )
                             break
-                        seen_pages.add(page_identity)
-                        page_records = len(page_candidates)
-                        enumeration_records += page_records
-                        records_fetched += page_records
-                        candidates.extend(page_candidates)
-                        if (
-                            page.total_results is not None
-                            and enumeration_records >= page.total_results
-                        ) or not page.next_cursor:
-                            completed_enumerations += 1
-                            break
+                        assert page.next_cursor
                         cursor = page.next_cursor
+                    records_fetched += len(enumeration.positions)
                 if completed_enumerations == len(collection_dois):
                     state = "complete"
                 elif pages_fetched or records_fetched or completed_enumerations:
@@ -313,7 +334,7 @@ class OpenAlexVenueDiscoveryProvider:
                 error = ""
                 for source_id in venue.openalex_source:
                     cursor: str | None = "*"
-                    fetched = 0
+                    enumeration = _VenuePages(venue.name, lambda item: item.key.strip().upper())
                     for _ in range(self.max_pages):
                         try:
                             page = self.searcher(source_id, year, cursor=cursor,
@@ -331,25 +352,23 @@ class OpenAlexVenueDiscoveryProvider:
                                 venue.name, year))
                             break
                         pages += 1
-                        page_candidates = tuple(
-                            replace(candidate, venue=venue.name, provenance={
-                                **candidate.provenance, "reported_venue": candidate.venue})
-                            for candidate in page.candidates
-                        )
-                        candidates.extend(page_candidates)
-                        fetched += len(page_candidates)
-                        if (not page_candidates or not page.next_cursor
-                                or (page.total_results is not None
-                                    and fetched >= page.total_results)):
+                        outcome = enumeration.collect(page, candidates)
+                        if outcome == "complete":
                             finished += 1
+                            break
+                        if outcome != "continue":
+                            error = error or outcome
+                            diagnostics.append(self._diagnostic(
+                                outcome, f"OpenAlex {enumeration.message(outcome)}",
+                                venue.name, year, retryable=True))
                             break
                         cursor = page.next_cursor
                     else:
                         error = error or "page_limit"
                         diagnostics.append(self._diagnostic(
                             "page_limit", "OpenAlex venue enumeration reached its page limit",
-                            venue.name, year))
-                    records += fetched
+                            venue.name, year, retryable=True))
+                    records += len(enumeration.positions)
                 state = ("complete" if finished == len(venue.openalex_source)
                          else "partial" if pages else "failed")
                 coverage.append(CoverageSlice(self.provider_id, venue.name, year, state,
@@ -439,7 +458,22 @@ class DoiBatchEnrichmentProvider:
         for index in range(0, len(dois), chunk_size):
             chunk = dois[index : index + chunk_size]
             try:
-                found.extend(self.lookup(chunk))
+                requested = set(chunk)
+                matched: set[str] = set()
+                unexpected = False
+                for item in self.lookup(chunk):
+                    identity = normalize_doi(item.doi)
+                    if not identity or identity not in requested:
+                        unexpected = True
+                    elif identity not in matched:
+                        matched.add(identity)
+                        found.append(item)
+                if unexpected:
+                    diagnostics.append(DiscoveryDiagnostic(
+                        self.provider_id, "doi-enrichment", "unexpected_doi",
+                        "metadata lookup returned an unrequested or missing DOI",
+                        retryable=True,
+                    ))
             except RateLimited:
                 diagnostics.append(
                     DiscoveryDiagnostic(

@@ -105,6 +105,7 @@ from acquire_research_papers.mineru import (
     MineruResult,
 )
 from acquire_research_papers.models import DOI_HOSTS, PaperStatus, doi_reference, normalize_doi
+from acquire_research_papers.network import NetworkConfigurationError, network_session
 from acquire_research_papers.paths import AppPaths, ensure_outside_repository
 from acquire_research_papers.registry import Registry
 from acquire_research_papers.research.evidence_workflow import ResearchEvidenceWorkflow
@@ -145,21 +146,57 @@ def _inside_research_run(target: Path, roots: Sequence[Path]) -> bool:
     return False
 
 
-def _check_research_result_file(args: argparse.Namespace, target: Path) -> None:
+def _check_result_file(args: argparse.Namespace, target: Path) -> None:
+    """Check even error-output paths before starting a job or touching its inputs."""
+    from acquire_research_papers import jobs
+    from acquire_research_papers.acquisition.fetch_list import LEDGER_FILE
+
+    def protect(path: Path, label: str) -> None:
+        if path.resolve() == target or (path.is_file() and target.is_file() and path.samefile(target)):
+            raise ValueError(f"--result-file must not replace {label}")
+
+    for name in ("env_file", "input_file", "pdf", "bibtex", "selection", "spec", "brief",
+                 "decisions", "records", "metadata", "chapters", "plan", "plan_option", "output"):
+        value = getattr(args, name, None)
+        if isinstance(value, Path):
+            protect(value, "--" + name.removesuffix("_option").replace("_", "-"))
+    paths = AppPaths.default()
+    protect(paths.config_paths.settings, "config.toml")
+    protect(paths.config_paths.env_file, "the API environment file")
+    env_file = args.env_file or os.environ.get("ARP_ENV_FILE")
+    if env_file:
+        protect(Path(env_file).expanduser(), "the API environment file")
+    protect(paths.registry, "the registry")
+    protect(paths.runs.parent / jobs.INDEX_FILE, "the job index")
+    for directory in (args.background, getattr(args, "job", None)):
+        if directory is not None:
+            for file in (jobs.JOB_FILE, jobs.OUTPUT_FILE, jobs.PROGRESS_FILE,
+                         jobs.EXIT_FILE, jobs.STOP_FILE):
+                protect(directory / file, "a job file")
+
+    mode = getattr(args, f"{args.command}_mode", None)
+    roots: list[Path] = []
     if args.command == "compare":
         roots = args.runs
-    elif getattr(args, f"{args.command}_mode", None) == "research":
+    elif mode == "research":
         roots = ([root for root in (args.output, args.extend) if root is not None]
                  if args.command == "discover" else [args.run])
-        for name in ("brief", "decisions", "records"):
-            path = getattr(args, name, None)
-            if path is not None and (path.resolve() == target or (
-                    path.is_file() and target.is_file() and path.samefile(target))):
-                raise ValueError(f"--result-file must not replace --{name}")
-    else:
-        return
-    if _inside_research_run(target, roots):
-        raise ValueError("--result-file must stay outside all input and output research runs")
+    elif args.command == "discover" and mode == "corpus":
+        roots = [args.output]
+    elif args.command == "review" and mode in {"corpus", "template"}:
+        roots = [args.run]
+    elif args.command in {"fetch", "manual-fetch"} or (
+            args.command == "acquire" and mode == "corpus"):
+        for file in (LEDGER_FILE, "selection-binding.json", "delivery-manifest.json",
+                     "acquisition-manifest.jsonl", "manual-download.csv", "manual-download.html",
+                     "retryable-downloads.csv", "paper-manifest.csv"):
+            protect(args.output / file, "a download record")
+        if (target.is_relative_to(args.output.resolve()) and (
+                target.name.casefold() == "provenance.json"
+                or target.name.casefold().endswith((".pdf", ".bib", ".provenance.json")))):
+            raise ValueError("--result-file must not replace a delivered paper or provenance")
+    if roots and _inside_research_run(target, roots):
+        raise ValueError("--result-file must stay outside input and output run directories")
 
 
 def _research_context(paths: AppPaths, destination: Path) -> RunContext:
@@ -685,6 +722,7 @@ class Application:
         paper_id = self.registry.upsert_paper(
             title=metadata.title,
             doi=metadata.doi,
+            landing_url=metadata.landing_url,
             year=metadata.year,
             first_author=metadata.authors[0] if metadata.authors else None,
             venue=metadata.venue,
@@ -1066,7 +1104,7 @@ class Application:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="arp")
+    parser = argparse.ArgumentParser(prog="arp", allow_abbrev=False)
     parser.add_argument("--version", action="store_true")
     parser.add_argument(
         "--background",
@@ -1309,7 +1347,11 @@ def run_cli(
 ) -> int:
     token = _RESULT_FILE.set(None)
     try:
-        return _run_cli(argv, application=application, credential_status=credential_status)
+        with network_session():
+            return _run_cli(argv, application=application, credential_status=credential_status)
+    except NetworkConfigurationError as exc:
+        _emit({"status": "error", "error_code": "configuration_error", "message": str(exc)})
+        return 78
     finally:
         _RESULT_FILE.reset(token)
 
@@ -1327,7 +1369,13 @@ def _run_cli(
         return jobs.run(Path(raw_argv[3]), raw_argv[5:], runner=run_cli)
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.result_file is not None and args.background is None:
+    if args.background is not None and sum(
+        token.split("=", 1)[0] == "--background" for token in raw_argv
+    ) != 1:
+        _emit({"status": "error", "error_code": "invalid_input",
+               "message": "specify --background exactly once"})
+        return 64
+    if args.result_file is not None:
         # With --background the file receives the final result, written by the job itself.
         if args.result_file.is_dir():
             _emit({"status": "error", "error_code": "invalid_input",
@@ -1336,11 +1384,12 @@ def _run_cli(
         try:
             target = args.result_file.resolve()
             # Even an error is emitted to this path. Validate before binding it.
-            _check_research_result_file(args, target)
+            _check_result_file(args, target)
         except (OSError, RuntimeError, ValueError) as exc:
             _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
             return 64
-        _RESULT_FILE.set(target)
+        if args.background is None:
+            _RESULT_FILE.set(target)
     if args.version:
         _emit({"name": "acquire-research-papers", "version": __version__})
         return 0
@@ -1349,7 +1398,7 @@ def _run_cli(
         index = AppPaths.default().runs.parent / jobs.INDEX_FILE
         try:
             if args.command == "job" and args.job_mode == "status":
-                result = jobs.status(args.job, wait_seconds=max(0.0, args.wait))
+                result = jobs.status(args.job, wait_seconds=args.wait)
             elif args.command == "job" and args.job_mode == "list":
                 result = jobs.list_jobs(index)
             elif args.command == "job":
@@ -1379,6 +1428,8 @@ def _run_cli(
             _emit(result)
             return 78 if result.get("status") in {"failed", "configuration_required"} else (
                 75 if result.get("status") == "rate_limited" else 0)
+        except NetworkConfigurationError:
+            raise
         except (ValueError, OSError, KeyError, TypeError) as exc:
             _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
             return 64
@@ -1399,6 +1450,8 @@ def _run_cli(
         except (RateLimited, NetworkTransient) as exc:
             _emit({"status": "error", "error_code": "network_transient", "message": str(exc)})
             return 75
+        except NetworkConfigurationError:
+            raise
         except (ValueError, OSError) as exc:
             _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
             return 64
@@ -1481,6 +1534,8 @@ def _run_cli(
                 raise ValueError(f"unsupported {args.command} command")
             _emit(result)
             return 78 if result.get("status") == "failed" else 0
+        except NetworkConfigurationError:
+            raise
         except (ValueError, OSError, KeyError, TypeError) as exc:
             _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
             return 64
@@ -1634,8 +1689,12 @@ def _run_cli(
         if args.command == "discover" and args.discover_mode == "corpus":
             if app.corpus_discovery is None:
                 raise AmbiguousInput("corpus discovery is not configured")
-            destination = ensure_outside_repository(args.output, app.repository_root)
-            result = app.corpus_discovery.run(load_corpus_spec(args.spec), destination)
+            try:
+                destination = ensure_outside_repository(args.output, app.repository_root)
+                with _research_context(app.paths, destination).lock():
+                    result = app.corpus_discovery.run(load_corpus_spec(args.spec), destination)
+            except ValueError as exc:
+                raise AmbiguousInput(str(exc)) from exc
             _emit(
                 {
                     "status": result.status,
@@ -1702,15 +1761,17 @@ def _run_cli(
             try:
                 run_root = ensure_outside_repository(args.run, app.repository_root)
                 output = ensure_outside_repository(args.output, app.repository_root)
-                _emit(write_review_template(run_root, output, reviewer=args.reviewer,
-                                            rule_version=args.rule_version, model=args.model))
+                with _research_context(app.paths, run_root).lock():
+                    _emit(write_review_template(run_root, output, reviewer=args.reviewer,
+                                                rule_version=args.rule_version, model=args.model))
             except ValueError as exc:
                 raise AmbiguousInput(str(exc)) from exc
             return 0
         if args.command == "review" and args.review_mode == "corpus":
             try:
                 run_root = ensure_outside_repository(args.run, app.repository_root)
-                result = CorpusReviewWorkflow().run(run_root, args.decisions)
+                with _research_context(app.paths, run_root).lock():
+                    result = CorpusReviewWorkflow().run(run_root, args.decisions)
             except ValueError as exc:
                 raise AmbiguousInput(str(exc)) from exc
             _emit(

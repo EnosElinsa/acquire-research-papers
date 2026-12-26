@@ -133,13 +133,23 @@ def start(
     # waiter lets the short-lived CLI return immediately, leaving the job detached.
     if isinstance(process, subprocess.Popen):
         threading.Thread(target=process.wait, name="arp-job-wait", daemon=True).start()
-    _write_json(root / JOB_FILE, {"schema_version": 1, "command": list(argv),
-                                  "command_name": command, "pid": process.pid,
-                                  "started_at": started_at})
     result: dict[str, Any] = {
         "status": "started", "job": str(root), "pid": process.pid, "command": command,
         "next_actions": [_status_action(root, 60)],
     }
+    try:
+        _write_json(root / JOB_FILE, {"schema_version": 1, "command": list(argv),
+                                      "command_name": command, "pid": process.pid,
+                                      "started_at": started_at})
+    except (OSError, UnicodeError):
+        # The process already runs, but status, stop and list all require job.json.
+        result.update(
+            metadata_written=False, indexed=False, next_actions=[],
+            message=f"job started but {JOB_FILE} could not be written. Check {PROGRESS_FILE}, "
+                    f"{OUTPUT_FILE} and {EXIT_FILE} in the job directory and do not start "
+                    "a duplicate job.",
+        )
+        return result
     if index is not None:
         # Only the job's location is indexed; job list reads everything else from the job.
         try:

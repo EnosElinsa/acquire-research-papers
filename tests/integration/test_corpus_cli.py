@@ -485,6 +485,7 @@ def test_progress_is_jsonl_on_stderr_and_final_result_stays_on_stdout(
         callback = kwargs["discovery_progress"]
         return SimpleNamespace(
             corpus_discovery=Workflow(), repository_root=tmp_path / "repository",
+            paths=cli_module.AppPaths.for_root(tmp_path / "app"),
             missing_discovery_keys=(),
         )
 

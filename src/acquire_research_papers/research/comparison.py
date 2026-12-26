@@ -19,6 +19,7 @@ class Snapshot:
     manifest: dict[str, Any]
     papers: dict[str, dict[str, Any]]
     signals: list[str] | None
+    activity: list[dict[str, Any]] | None
 
     @classmethod
     def load(cls, root: Path, queries: dict[str, str]) -> Snapshot:
@@ -36,6 +37,7 @@ class Snapshot:
             )
         ):
             raise ValueError("follow-up requires verified discovery files")
+        routes = []
         if "research_plan_sha256" in manifest:
             plan = json.loads((root / "research-plan.json").read_text(encoding="utf8"))
             if not isinstance(plan, dict) or not isinstance(plan.get("queries"), list):
@@ -43,8 +45,11 @@ class Snapshot:
             for item in plan["queries"]:
                 if not isinstance(item, dict) or not isinstance(item.get("query"), str):
                     raise ValueError("invalid research query")
-                queries[request_id("route", item["query"])] = item["query"]
+                route = request_id("route", item["query"])
+                queries[route] = item["query"]
+                routes.append(route)
         signals = None
+        activity = None
         if "search_saturation_sha256" in manifest:
             record = json.loads((root / "search-saturation.json").read_text(encoding="utf8"))
             if not isinstance(record, dict) or record.get("follow_up") != manifest.get("follow_up"):
@@ -52,7 +57,70 @@ class Snapshot:
             signals = record.get("signals")
             if not isinstance(signals, list) or not all(isinstance(s, str) for s in signals):
                 raise ValueError("invalid search saturation signals")
-        return cls(root, manifest, {p["candidate_id"]: p["candidate"] for p in packets}, signals)
+            if "query_activity" in record:
+                activity = _activity(record["query_activity"], routes)
+        return cls(root, manifest, {p["candidate_id"]: p["candidate"] for p in packets},
+                   signals, activity)
+
+
+def _activity(rows: object, routes: list[str]) -> list[dict[str, Any]]:
+    """Bind each measurement to this run's plan, including fully reused queries."""
+    error = "invalid research query activity"
+    if not isinstance(rows, list) or len(rows) != len(routes) or len(routes) != len(set(routes)):
+        raise ValueError(error)
+    checked = []
+    for row, route in zip(rows, routes, strict=True):
+        if not isinstance(row, dict) or row.get("route_id") != route:
+            raise ValueError(error)
+        counts: dict[str, int] = {}
+        for name in ("attempted", "reused", "failed", "rows_per_query"):
+            count = row.get(name)
+            if type(count) is not int or count < 0:
+                raise ValueError(error)
+            counts[name] = count
+        attempted, failed = counts["attempted"], counts["failed"]
+        if failed > attempted or not counts["rows_per_query"]:
+            raise ValueError(error)
+        returned, new = row.get("returned"), row.get("new")
+        if attempted:
+            if type(returned) is not int or type(new) is not int or not 0 <= new <= returned:
+                raise ValueError(error)
+            # An identity conflict may leave usable rows even if every request
+            # has to be retried. Preserve the partial observation in that case.
+            status = ("complete" if not failed else
+                      "failed" if failed == attempted and not returned else "partial")
+        else:
+            if returned is not None or new is not None:
+                raise ValueError(error)
+            status = "reused" if counts["reused"] else "unavailable"
+        checked.append({"route_id": route, **counts, "returned": returned,
+                        "new": new, "status": status})
+    return checked
+
+
+def _query_trends(
+    runs: list[list[dict[str, Any]] | None], queries: dict[str, str],
+) -> dict[str, Any]:
+    """Sum per-round observations before ranking. Never infer yield from retained papers."""
+    unknown = []
+    grouped: dict[str, dict[str, Any]] = {}
+    for index, activity in enumerate(runs, 1):
+        if activity is None:
+            unknown.append(index)
+            continue
+        for entry in activity:
+            key = entry["route_id"]
+            row = grouped.setdefault(key, {
+                "route_id": key, "query": queries[key], "measured_rounds": 0,
+                "rounds_with_new": 0, "new": 0, "rounds": [],
+            })
+            row["rounds"].append({"run": index, **{k: v for k, v in entry.items()
+                                                   if k != "route_id"}})
+            if entry["status"] in {"complete", "partial"}:
+                row["measured_rounds"] += 1
+                row["rounds_with_new"] += int(entry["new"] > 0)
+                row["new"] += entry["new"]
+    return {"unmeasured_runs": unknown, "queries": list(grouped.values())}
 
 
 def _routes(paper: dict[str, Any]) -> set[tuple[str, ...]]:
@@ -192,6 +260,7 @@ def compare_research(roots: Sequence[Path]) -> dict[str, Any]:
     steps = []
     seen: set[tuple[int, int] | Path] = set()
     previous = None
+    activity = []
     for root in roots:
         root = root.resolve()
         info = root.stat()
@@ -200,7 +269,9 @@ def compare_research(roots: Sequence[Path]) -> dict[str, Any]:
             raise ValueError("each --run must name a different snapshot")
         seen.add(identity)
         current = Snapshot.load(root, queries)
+        activity.append(current.activity)
         if previous is not None:
             steps.append(_step(previous, current, queries))
         previous = current
-    return sanitize_artifact_value({"schema_version": 1, "status": "compared", "steps": steps})
+    return sanitize_artifact_value({"schema_version": 1, "status": "compared", "steps": steps,
+                                    "query_trends": _query_trends(activity, queries)})

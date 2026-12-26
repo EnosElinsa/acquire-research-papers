@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 from acquire_research_papers.acquisition.base import SourceAdapter
+from acquire_research_papers.models import normalize_paper_url
 
 
 _DEFAULT_HOST_NAMES = {
@@ -73,6 +74,11 @@ def canonical_landing_url(url: str) -> str:
     if host in _HTTPS_ONLY_HOSTS and parsed.scheme == "http" and parsed.port is None:
         return f"https://{host}{parsed.path}" + (f"?{parsed.query}" if parsed.query else "")
     return url
+
+
+def landing_url_key(url: str) -> str:
+    """The resolver's official URL, ignoring host case, anchors and trailing path slashes."""
+    return normalize_paper_url(canonical_landing_url(url.strip()))
 
 
 def doi_publisher_host(doi: str | None) -> str | None:

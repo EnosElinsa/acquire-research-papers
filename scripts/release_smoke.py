@@ -229,11 +229,20 @@ def smoke(root: Path, *, dist: Path | None = None, public: bool = False,
         invoke = invoke_factory(workspace / "skills" / "acquire-research-papers", environment)
         if public:
             # GitHub can answer the first download of a just-published asset with an error.
-            for _ in range(3):
+            for attempt in range(1, 4):
                 code, payload, _ = invoke("--version")
                 if code == 0 and payload.get("version") == version:
                     break
-                time.sleep(10)
+                if attempt < 3:
+                    time.sleep(10)
+            else:
+                # No publisher was contacted. Do not report failed fetches or echo stderr.
+                name = "public runtime bootstrap"
+                progress(f"FAIL {name} after 3 attempts (exit {code}). Skipping live checks.")
+                return {"status": "failed", "version": version, "bootstrap": "public release URL",
+                        "checks": [{"check": name, "expected": version, "passed": False,
+                                    "observed": {"attempts": 3, "exit_code": code}}],
+                        "failed": [name]}
         progress(f"smoke {version} from {'the public release URL' if public else wheel.name}")
         checks = Smoke(invoke, workspace, version=version, presets=_preset_count(root),
                        progress=progress).run()

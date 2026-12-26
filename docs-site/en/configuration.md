@@ -47,6 +47,10 @@ direct_hosts = ["api.crossref.org"]
 
 `route: direct` identifies this explicit override. Remove the entry to restore normal routing. `ARP_DIRECT_HOSTS` replaces the file list when set, including an empty list for an empty value. Use host names without wildcards, schemes, credentials or ports. These settings apply to Python HTTP requests including DOI resolution. They preserve certificate verification, leave other hosts and browser settings alone and never switch routes in response to an error. For 401 or 403 check access, for 429 wait, and for 5xx retry later.
 
+Run `arp config init` before adding a network section to a new configuration. Keep the existing `[credentials]` section.
+
+In the development build, offline `doctor` reports the source of the route settings and `direct_host_count` without listing hosts. `network.status: checked` means the list parsed successfully. Only a remote check constructs the diagnostic client and tests the connection. A local proxy or TLS configuration error can prevent the request (`remote.checked: false`). Check your proxy address and certificate paths before retrying.
+
 ## Named institution profiles
 
 The examples use `arp` as shorthand for `python <skill-directory>/scripts/arp.py`.

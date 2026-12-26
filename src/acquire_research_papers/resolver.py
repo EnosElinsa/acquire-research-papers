@@ -9,12 +9,11 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
-from acquire_research_papers import __version__
 from acquire_research_papers.acquisition.base import AcquiredPair, SourceAdapter, SourceDocument
 from acquire_research_papers.acquisition.router import AdapterRouter, canonical_landing_url
-from acquire_research_papers.http import NetworkTransient, RateLimited
+from acquire_research_papers.http import HttpStatusError, NetworkTransient, RateLimited
 from acquire_research_papers.models import DOI_HOSTS, doi_reference, normalize_doi
-from acquire_research_papers.network import direct_mounts, transport_reason
+from acquire_research_papers.network import current_network, transport_reason
 
 
 class AmbiguousInput(ValueError):
@@ -53,6 +52,8 @@ class DoiRedirectResolver:
         self.backoff_seconds = backoff_seconds
         self.max_hops = max_hops
         self._sleeper = sleeper
+        # Batch workers can run outside the calling thread's context.
+        self._network = current_network()
 
     def _get(self, client: httpx.Client, url: str) -> httpx.Response:
         for attempt in range(self.retries + 1):
@@ -65,6 +66,8 @@ class DoiRedirectResolver:
                     ) from exc
                 self._sleeper(self.backoff_seconds * (2**attempt))
                 continue
+            if response.status_code in {401, 403}:
+                raise HttpStatusError(response.status_code, url)
             if response.status_code == 429:
                 raise RateLimited(
                     429, url, retry_after_seconds=response.headers.get("Retry-After")
@@ -84,12 +87,7 @@ class DoiRedirectResolver:
         if not normalized or not _DOI.fullmatch(normalized):
             raise AmbiguousInput("input is not a valid DOI")
         url = urljoin(self.endpoint, quote(normalized, safe="/"))
-        with httpx.Client(
-            follow_redirects=False,
-            mounts=direct_mounts(),
-            timeout=self.timeout,
-            headers={"User-Agent": f"acquire-research-papers/{__version__}"},
-        ) as client:
+        with self._network.client(timeout=self.timeout) as client:
             for _hop in range(self.max_hops):
                 response = self._get(client, url)
                 if response.status_code not in _REDIRECTS:

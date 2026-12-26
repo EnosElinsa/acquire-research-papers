@@ -117,3 +117,32 @@ def test_a_lasting_or_non_transient_failure_is_not_retried_forever(tmp_path):
     assert release_smoke.fetch_with_retry(fetch("contract_error"), tmp_path, ("delivered",),
                                           sleeper=lambda s: None) == ("contract_error", False)
     assert len(calls) == 1
+
+
+def test_public_smoke_stops_after_three_unsuccessful_bootstraps(tmp_path, monkeypatch):
+    import zipfile
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n')
+    with zipfile.ZipFile(tmp_path / "acquire-research-papers-skill-9.9.9.zip", "w"):
+        pass
+    calls, pauses, progress = [], [], []
+
+    def factory(skill, environment):
+        assert "ARP_LOCAL_WHEEL" not in environment
+
+        def invoke(*args):
+            calls.append(args)
+            assert args == ("--version",)
+            return 2, {"stderr": "private.invalid"}, ""
+        return invoke
+
+    monkeypatch.setattr(release_smoke.time, "sleep", pauses.append)
+    monkeypatch.setattr(release_smoke, "_preset_count", lambda _: 3)
+    result = release_smoke.smoke(tmp_path, dist=tmp_path, public=True, invoke_factory=factory,
+                                 progress=progress.append)
+    assert len(calls) == 3 and pauses == [10, 10]
+    assert result["status"] == "failed"
+    assert result["failed"] == ["public runtime bootstrap"]
+    assert result["checks"][0]["observed"] == {"attempts": 3, "exit_code": 2}
+    assert result["checks"][0]["passed"] is False
+    assert "private.invalid" not in json.dumps([result, progress])

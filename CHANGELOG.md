@@ -2,6 +2,15 @@
 
 All notable changes to this project are recorded here, newest first. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0 a minor release can change behavior, so read its entry before updating. Every release is published with its wheel, skill ZIP, and `SHA256SUMS` on the [releases page](https://github.com/EnosElinsa/acquire-research-papers/releases).
 
+## Unreleased
+
+- Compare per-query contributions across research snapshots. Separate successful empty searches from partial results, failures, reused requests and missing measurements in older runs.
+- Check corpus checkpoints before reuse, protect reviews from rediscovery and share a writer lock across discovery and review. Retry incomplete venue pages and ignore DOI enrichment results from outside the requested batch.
+- Keep papers without DOIs separate by official URL even when their bibliographic metadata matches. Existing registries gain URL keys automatically. Previously overwritten files need to be fetched again.
+- Protect input files, download ledgers and job records from conflicting `--result-file` paths. Report jobs that started despite a metadata write failure and count committed ledger rows on interruption.
+- Stop public release smoke tests after three failed runtime launches so a download failure cannot masquerade as publisher failures.
+- Validate direct-host settings offline. Report proxy and TLS setup errors without printing their values. Reuse the TLS context within each CLI command and classify DOI 401 and 403 responses as access restrictions.
+
 ## 0.19.0 — 2026-12-26
 
 - Use `doctor --remote-check` to distinguish HTTP responses, redirects, TLS failures and connection timeouts. Select a public source such as `doi` or `springer` for a single anonymous check. Configure exact direct hosts for Python requests through `network.direct_hosts` or `ARP_DIRECT_HOSTS`. Error messages omit URL paths and queries.

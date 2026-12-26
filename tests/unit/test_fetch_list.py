@@ -46,6 +46,22 @@ def test_list_preserves_case_sensitive_url_identifiers(tmp_path):
                                         "https://openreview.net/forum?id=ab"]
 
 
+def test_list_deduplicates_publisher_aliases_without_changing_first_input(tmp_path):
+    listing = tmp_path / "links.txt"
+    suffix = "2020/hash/" + "a" * 32 + "-Abstract.html"
+    inputs = [
+        "http://ieeexplore.ieee.org/document/2",
+        "https://IEEEXPLORE.IEEE.ORG/document/2/#abstract",
+        f"https://papers.nips.cc/paper/{suffix}",
+        f"https://proceedings.neurips.cc/paper_files/paper/{suffix}",
+        "https://usenix.org/conference/paper?key=A",
+        "https://www.usenix.org/conference/paper?key=A#details",
+        "https://www.usenix.org/conference/paper?key=a",
+    ]
+    listing.write_text("\n".join(inputs))
+    assert read_input_list(listing) == inputs[::2]
+
+
 def test_bad_url_and_missing_delivery_do_not_abort_later_papers(tmp_path):
     def fetch(value, output):
         if value.endswith("lost"):
@@ -210,6 +226,40 @@ def test_stop_while_notifying_returns_the_committed_ledger(tmp_path):
         ["10.1109/a", "10.1109/b"], tmp_path)
     assert result["interrupted"] and result["not_attempted"] == 1
     assert json.loads((tmp_path / LEDGER_FILE).read_text())["input"] == "10.1109/a"
+
+
+@pytest.mark.parametrize(("stop_at", "replaced"), [(1, True), (1, False), (2, True), (2, False)])
+def test_interrupt_at_checkpoint_counts_only_persisted_rows(tmp_path, monkeypatch, stop_at, replaced):
+    from acquire_research_papers.acquisition import fetch_list
+
+    ledger = tmp_path / LEDGER_FILE
+    previous = b'{"index": 1, "input": "old"}\n'
+    if not replaced:
+        ledger.write_bytes(previous)
+    original = fetch_list.atomic_write_bytes
+
+    def interrupt(path, data):
+        if data.count(b"\n") == stop_at:
+            if replaced:
+                original(path, data)
+            raise KeyboardInterrupt
+        original(path, data)
+
+    def fetch(value, root):
+        raise AccessRequired("manual")
+
+    monkeypatch.setattr(fetch_list, "atomic_write_bytes", interrupt)
+    inputs = ["10.1109/a", "10.1109/b", "10.1109/c"]
+    result = FetchListWorkflow(fetch=fetch).run(inputs, tmp_path)
+    finished = stop_at if replaced else stop_at - 1
+    assert result["interrupted"] and result["not_attempted"] == len(inputs) - finished
+    assert result["manual_required"] == finished
+    assert [row["input"] for row in result["items"]] == inputs[:finished]
+    if finished:
+        rows = [json.loads(line) for line in ledger.read_bytes().splitlines()]
+        assert [row["input"] for row in rows] == inputs[:finished]
+    else:
+        assert ledger.read_bytes() == previous
 
 
 def test_manual_fetch_action_quotes_a_url_with_multiple_query_values(tmp_path):

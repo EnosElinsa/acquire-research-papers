@@ -90,6 +90,12 @@ Comparison reads local discovery files only. The optional result file must be ou
 
 New extensions bind the parent's brief, candidates and available discovery file hashes. A 0.18.0 extension reports `lineage: brief_and_candidates_only`. Identical briefs and candidates from different runs cannot be distinguished with these older links. Check the order yourself in that case. Comparison never carries review decisions forward.
 
+### Which queries keep finding papers? (Unreleased)
+
+In a development checkout, read `query_trends.queries` in the same comparison. For each exact query, compare `rounds_with_new` with `measured_rounds`. For example, 2 out of 3 means the query added a paper in two measured rounds. Inspect `rounds` for search depth, failures and reused requests. Run numbers start at 1 in command order.
+
+Discovery saves `query_activity` in `search-saturation.json`. Within a round, `new` credits the first query that introduced a paper, before ranking and truncation. The sum across rounds can count a paper twice if it leaves and returns. A genuine empty response counts as zero. Only `complete` and `partial` rounds contribute to the totals. Treat partial results with caution. A `failed`, `reused` or `unavailable` round gives no evidence of saturation. If `measured_rounds` is zero, there is no measurement. Older snapshots without these records appear in `unmeasured_runs`.
+
 ## Reference
 
 The [skill's research reference](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/research-mode.md) holds the complete agent-facing contract, including the review and evidence record schemas.

@@ -90,6 +90,12 @@ arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.j
 
 新一轮扩展会记录上轮 brief、候选文件和可用的检索文件哈希。0.18.0 生成的扩展只记录 brief 和候选文件哈希，报告标记 `lineage: brief_and_candidates_only`。这时，若不同轮次的两份文件内容完全相同，需要自行确认顺序。比较结果不会继承评审决定。
 
+### 哪些查询持续带来新论文（开发版，尚未发布）
+
+在同一份比较结果中查看 `query_trends.queries`。每条查询按原文分别统计。例如，`measured_rounds` 为 3、`rounds_with_new` 为 2，表示有实测数据的三轮中有两轮带来了新论文。展开 `rounds` 核对检索深度、失败和复用的请求数。轮次按命令行顺序从 1 开始。
+
+发现阶段在 `search-saturation.json` 中记录 `query_activity`。每轮在排名截断前去重，论文计入本轮最先发现它的查询的 `new`。一篇论文退出后重新出现，跨轮相加时可能被重复统计。正常的空结果计为零。汇总只计入完整成功的 `complete` 和部分成功的 `partial` 轮次，解读时要考虑缺失来源。失败的 `failed`、全部复用的 `reused` 和没有可用来源的 `unavailable` 都不能证明已搜尽。`measured_rounds` 为零表示尚无实测数据。缺少记录的旧快照列在 `unmeasured_runs`。
+
 ## 参考
 
 完整的 Agent 契约（包括评审和证据记录的 schema）见 [skill 的 research 参考](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/research-mode.md)。

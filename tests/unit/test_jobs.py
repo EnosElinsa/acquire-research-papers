@@ -271,6 +271,32 @@ def test_lost_index_does_not_claim_a_running_job_failed_to_start(tmp_path):
     assert jobs.status(Path(result["job"]), alive=lambda pid: True)["status"] == "running"
 
 
+def test_lost_metadata_preserves_started_job_and_logs_without_indexing(tmp_path, monkeypatch):
+    job, index = tmp_path / "job", tmp_path / "index"
+    launches = []
+
+    def popen(command, **options):
+        launches.append(command)
+        options["stdout"].write(b"output")
+        options["stderr"].write(b"progress")
+        return type("Child", (), {"pid": 123})()
+
+    def fail(path, value):
+        assert path == job.resolve() / jobs.JOB_FILE
+        raise OSError("private error details")
+
+    monkeypatch.setattr(jobs, "_write_json", fail)
+    result = jobs.start(job, "fetch", ["fetch"], index=index, popen=popen)
+    assert len(launches) == 1
+    assert (result["status"], result["job"], result["pid"]) == ("started", str(job.resolve()), 123)
+    assert result["metadata_written"] is False and result["indexed"] is False
+    assert result["next_actions"] == [] and not index.exists()
+    assert jobs.OUTPUT_FILE in result["message"] and "do not" in result["message"]
+    assert "private" not in result["message"]
+    assert (job / jobs.OUTPUT_FILE).read_bytes() == b"output"
+    assert (job / jobs.PROGRESS_FILE).read_bytes() == b"progress"
+
+
 def test_list_skips_bad_index_and_metadata_rows_without_losing_other_jobs(tmp_path):
     index = tmp_path / "index"
     for folder in ("good", "broken"):

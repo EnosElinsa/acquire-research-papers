@@ -309,6 +309,7 @@ class ResearchDiscoverer:
         inherited = set(discovered)
         diagnostics: list[GraphDiagnostic] = []
         pass_yields: list[StepYield] = []
+        query_activity: list[dict[str, Any]] = []
         search_scope = scope_request(research_scope, rows_per_query)
 
         def search(searcher, text: str) -> tuple[tuple[CandidateMetadata, ...], Exception | None]:
@@ -352,6 +353,11 @@ class ResearchDiscoverer:
                     completed.add(token)
                 else:
                     pending.append((token, searcher))
+            route = request_id("route", query.query)
+            activity = {"route_id": route, "rows_per_query": rows_per_query,
+                        "attempted": len(pending), "reused": len(self.searchers) - len(pending),
+                        "failed": 0, "returned": None, "new": None}
+            query_activity.append(activity)
             if not pending:
                 continue
             attempts += len(pending)
@@ -366,7 +372,6 @@ class ResearchDiscoverer:
                     outcomes = list(pool.map(lambda item: search(item[1], query.query), pending))
             else:
                 outcomes = [search(pending[0][1], query.query)]
-            route = request_id("route", query.query)
             for (token, searcher), (searched, error) in zip(pending, outcomes, strict=True):
                 if error is not None:
                     failed += 1
@@ -390,8 +395,9 @@ class ResearchDiscoverer:
                         query_routes[key].append(route)
                 if token not in completed:
                     failed += 1
-            pass_yields.append(StepYield(query.kind, len(returned), len(discovered) - previous_count,
-                                         failed))
+            added = len(discovered) - previous_count
+            activity.update(returned=len(returned), new=added, failed=failed)
+            pass_yields.append(StepYield(query.kind, len(returned), added, failed))
         initially_ranked = sorted(
             discovered.items(),
             key=lambda item: (
@@ -529,6 +535,7 @@ class ResearchDiscoverer:
             scope_years=[int(year) for year in scope_years]
             if isinstance(scope_years, (list, tuple)) else (),
         )
+        saturation["query_activity"] = query_activity
         follow_up = None
         if prior:
             follow_up = {

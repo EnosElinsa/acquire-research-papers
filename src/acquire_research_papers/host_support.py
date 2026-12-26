@@ -13,12 +13,16 @@ import sys
 from urllib.parse import urlsplit
 
 import httpx
-
 from jsonschema.validators import validator_for
 
 from acquire_research_papers import __version__
 from acquire_research_papers.file_credentials import API_KEYS, CredentialManager
-from acquire_research_papers.network import direct_mounts, transport_reason
+from acquire_research_papers.network import (
+    NetworkConfigurationError,
+    NetworkSession,
+    current_network,
+    transport_reason,
+)
 from acquire_research_papers.paths import AppPaths
 from acquire_research_papers.schema_resources import SCHEMA_ROOT
 
@@ -199,23 +203,23 @@ def _ieee_profile_configured(paths: AppPaths) -> bool:
         return False
 
 
-def _remote(provider: str | None) -> dict:
+def _remote(provider: str | None, network: NetworkSession | None = None) -> dict:
     if not provider:
         return {"status": "unknown", "checked": False}
     url = _PROBES[provider]
     host = urlsplit(url).hostname
-    mounts = direct_mounts()
-    report = {"status": "unavailable", "checked": True, "provider": provider, "host": host,
-              "route": "direct" if f"all://{host}" in mounts else "system"}
+    network = network or current_network()
+    report = {"status": "unavailable", "checked": False, "provider": provider, "host": host}
     try:
-        with httpx.Client(mounts=mounts, timeout=10, follow_redirects=False,
-                          headers={"User-Agent": f"acquire-research-papers/{__version__}"}) as client:
+        report["route"] = "direct" if f"all://{host}" in network.routes[1] else "system"
+        with network.client(timeout=10) as client:
+            report["checked"] = True
             with client.stream("GET", url) as response:
                 status = response.status_code
+    except NetworkConfigurationError:
+        return {**report, "reason": "client_configuration_error"}
     except (httpx.HTTPError, OSError) as exc:
         return {**report, "reason": transport_reason(exc)}
-    except (ValueError, ImportError):
-        return {**report, "reason": "client_configuration_error"}
     report["http_status"] = status
     if 200 <= status < 300:
         report["status"] = "reachable"
@@ -256,7 +260,6 @@ def dispatch(args: argparse.Namespace) -> dict:
                          for name in ("uv", "node", "npm", "powershell", "pwsh")},
         "ieee_browser": _ieee_browser(paths),
         "configuration": _configuration(paths, env_file=getattr(args, "env_file", None)),
-        "remote": _remote(args.remote_check),
         "host_load": {"status": "unverified",
                       "message": "Confirm this skill appears and can be invoked in the selected host."},
         "institution_access": {"status": "unverified",
@@ -271,6 +274,22 @@ def dispatch(args: argparse.Namespace) -> dict:
         actions.append("Reinstall the runtime with its bundled public schemas.")
     if report["configuration"]["status"] == "invalid":
         actions.append("Inspect configuration locally; do not paste its contents into chat.")
+    network = current_network()
+    try:
+        source, mounts = network.routes
+        report["network"] = {"status": "checked", "source": source,
+                             "direct_host_count": len(mounts)}
+    except NetworkConfigurationError as exc:
+        report["network"] = {"status": "invalid"}
+        actions.append(str(exc))
+    if args.remote_check and (report["network"]["status"] == "invalid"
+                              or report["configuration"]["status"] == "invalid"):
+        report["remote"] = {"status": "unavailable", "checked": False,
+                            "provider": args.remote_check, "reason": "configuration_error"}
+    else:
+        report["remote"] = _remote(args.remote_check, network)
+        if report["remote"].get("reason") == "client_configuration_error":
+            actions.append("Check the local HTTP proxy settings and TLS certificate paths.")
     notes = []
     if report["ieee_browser"]["status"] == "unsupported_platform":
         # Informational: nothing on this machine can be fixed, so the status stays complete.

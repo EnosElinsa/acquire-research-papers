@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,7 @@ import pytest
 from acquire_research_papers.acquisition.adapters.acl import AclAnthologyAdapter
 from acquire_research_papers.acquisition.adapters.ieee import IeeeBridgeError
 from acquire_research_papers.acquisition.base import AcquiredPair, SourceAdapter, SourceDocument
+from acquire_research_papers.artifacts import sha256_file
 from acquire_research_papers.cli import Application, run_cli
 from acquire_research_papers.http import NetworkTransient
 from acquire_research_papers.models import PaperMetadata
@@ -261,6 +263,47 @@ class CountingAdapter(SourceAdapter):
                 "journal={Journal of Durable Tests},doi={10.1000/durable-cache}}"
             ),
         )
+
+
+@pytest.mark.parametrize("layout", ["bundle", "flat"])
+def test_same_metadata_url_only_papers_keep_separate_verified_files(tmp_path, monkeypatch, layout):
+    class Editorials(CountingAdapter):
+        def resolve(self, value):
+            doc = super().resolve(value)
+            return replace(doc, metadata=replace(doc.metadata, landing_url=value, doi=None),
+                           pdf_url=value + ".pdf", bibtex_url=value + ".bib")
+
+        def acquire(self, document):
+            pair = super().acquire(document)
+            key = document.metadata.landing_url.rsplit("/", 1)[1]
+            return replace(pair, pdf_bytes=pair.pdf_bytes.replace(b"<<>>", key.encode()),
+                           bibtex_text=pair.bibtex_text.replace("{k,", "{" + key + ",")
+                           .replace(",doi={10.1000/durable-cache}", ""))
+
+    monkeypatch.setattr("acquire_research_papers.cli._PUBLISHER_INTERVAL_SECONDS", 0)
+    urls = ["https://publisher.example/Ab", "https://publisher.example/ab"]
+    listing = tmp_path / "links.txt"
+    listing.write_text("\n".join(urls))
+    output = tmp_path / "out"
+    adapter = Editorials()
+    for _ in range(2):
+        app = Application.for_test(app_root=tmp_path / "app", repository_root=tmp_path / "repo",
+                                   adapter=adapter)
+        try:
+            report = app.fetch_list(listing, output, layout=layout)
+            assert report["delivered"] == 2
+            rows = [json.loads(line) for line in Path(report["fetch_ledger"]).read_bytes().splitlines()]
+            assert len({row["pdf"] for row in rows}) == 2
+            for url, row in zip(urls, rows, strict=True):
+                for kind in ("pdf", "bibtex", "provenance"):
+                    assert sha256_file(Path(row[kind])) == row[kind + "_sha256"]
+                alias = url.replace("publisher", "PUBLISHER") + "/#abstract"
+                delivery = app.fetch(alias, output, layout=layout)
+                assert str(delivery.pdf) == row["pdf"]
+                assert json.loads(delivery.provenance.read_bytes())["official_landing_url"] == url
+            assert adapter.acquire_calls == 2
+        finally:
+            app.registry.close()
 
 
 def test_fetch_reuses_verified_delivery_across_application_restarts(tmp_path, capsys) -> None:

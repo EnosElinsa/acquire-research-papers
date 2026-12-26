@@ -33,6 +33,12 @@ A timed-out IEEE PDF or citation request and an unexpected browser failure are r
 
 A command that runs longer than your agent's command timeout can run in its own process with `--background <job-dir>`; `arp job status` reports its progress and final result, with the result's status, error code, and message repeated at the top, and `arp job list` lists all jobs. Any command also writes its JSON result to a file with `--result-file <path>`.
 
+### Development build (unreleased)
+
+For a result file, use a separate name such as `out/result.json`. Keep it outside corpus and research run directories, separate from inputs, configuration, delivered artifacts, download ledgers and job files. Use the full `--background` option once. If `started` includes `metadata_written: false`, the process is running. Check its directory for progress, output and exit records. Starting it again can duplicate work.
+
+The registry uses the DOI when available. Otherwise, distinct official URLs keep same-title papers separate. Known URL aliases and fragments share a lookup key. Opening an older registry adds missing URL keys automatically. Re-fetch any files overwritten by an earlier collision. If an existing delivery passes verification, its original layout is reused.
+
 ## A list of DOIs
 
 `arp fetch --input-file <list.txt> --output <directory>` fetches one DOI or official URL per line (blank lines and `#` comments are skipped) into one directory, in one process: one IEEE browser and one institution login serve the whole list, with the same pacing and host pauses as a batch. `fetch-ledger.jsonl` gets one row per paper, and the result lists a `manual-fetch` command for every paper that needs the user's download. Rerunning the same command fetches only the papers not yet verified in that directory. `--layout flat` writes `<short title>--<id>.pdf`, `.bib`, and `.provenance.json` directly into the output directory instead of one folder per paper, for shorter paths.

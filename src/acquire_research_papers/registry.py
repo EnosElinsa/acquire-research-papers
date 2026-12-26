@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from acquire_research_papers.acquisition.router import landing_url_key
 from acquire_research_papers.artifacts import sha256_file
 from acquire_research_papers.models import ErrorCode, PaperStatus, doi_reference, normalize_doi
 
@@ -40,6 +41,16 @@ ALLOWED_TRANSITIONS: dict[PaperStatus, set[PaperStatus]] = {
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _url_key(value: object) -> str:
+    # A malformed row in an older registry must not prevent opening the database.
+    if isinstance(value, str):
+        try:
+            return landing_url_key(value)
+        except ValueError:
+            pass
+    return ""
 
 
 def _identity_part(value: str | None) -> str:
@@ -122,11 +133,11 @@ class Registry:
                 paper_id TEXT NOT NULL REFERENCES papers(paper_id),
                 source TEXT NOT NULL,
                 source_url TEXT,
+                url_key TEXT,
                 payload_json TEXT,
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS provenance_by_paper ON provenance(paper_id, provenance_id);
-            CREATE INDEX IF NOT EXISTS provenance_by_url ON provenance(RTRIM(source_url, '/'), provenance_id);
 
             CREATE TABLE IF NOT EXISTS evidence (
                 evidence_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,6 +171,30 @@ class Registry:
             """
         )
 
+        # Keep the original landing URL. Older clients can still insert rows
+        # without a key, so backfill only those rows on the next open.
+        def has_key() -> bool:
+            columns = self._connection.execute("PRAGMA table_info(provenance)")
+            return "url_key" in {row["name"] for row in columns}
+
+        if not has_key():
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                if not has_key():  # A second opener may have finished the migration.
+                    self._connection.execute("ALTER TABLE provenance ADD COLUMN url_key TEXT")
+                self._connection.execute("COMMIT")
+            except Exception:
+                self._connection.execute("ROLLBACK")
+                raise
+        self._connection.execute(
+            "CREATE INDEX IF NOT EXISTS provenance_by_key ON provenance(url_key, provenance_id)"
+        )
+        if self._connection.execute("SELECT 1 FROM provenance WHERE url_key IS NULL LIMIT 1").fetchone():
+            self._connection.create_function("arp_url_key", 1, _url_key)
+            self._connection.execute(
+                "UPDATE provenance SET url_key = arp_url_key(source_url) WHERE url_key IS NULL"
+            )
+
     def close(self) -> None:
         self._close()
 
@@ -175,12 +210,17 @@ class Registry:
         year: int | None = None,
         first_author: str | None = None,
         venue: str | None = None,
+        landing_url: str | None = None,
     ) -> str:
         normalized_doi = normalize_doi(doi)
         # Metadata cannot distinguish e.g. two editorials in the same issue. Existing
         # registries still find their DOI rows through the unique DOI column.
-        identity = (f"doi:{normalized_doi}" if normalized_doi
-                    else _identity_key(title, year, first_author, venue))
+        if normalized_doi:
+            identity = f"doi:{normalized_doi}"
+        elif landing_url:
+            identity = f"url:{landing_url_key(landing_url)}"
+        else:
+            identity = _identity_key(title, year, first_author, venue)
         timestamp = _now()
         paper_id = uuid.uuid4().hex
         with self._lock:
@@ -293,13 +333,14 @@ class Registry:
     ) -> None:
         self._connection.execute(
             """
-            INSERT INTO provenance (paper_id, source, source_url, payload_json, created_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO provenance (paper_id, source, source_url, url_key, payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 paper_id,
                 source,
-                source_url.rstrip("/"),
+                source_url,
+                _url_key(source_url),
                 json.dumps(payload, ensure_ascii=False, sort_keys=True),
                 _now(),
             ),
@@ -307,34 +348,47 @@ class Registry:
 
     def verified_delivery(self, reference: str, output_root: Path) -> dict[str, Path] | None:
         doi = doi_reference(reference)
+        url_key = "" if doi else _url_key(reference)
         if doi:
-            row = self._connection.execute(
+            rows = self._connection.execute(
                 "SELECT paper_id, status FROM papers WHERE doi = ?",
                 (doi,),
-            ).fetchone()
+            ).fetchall()
         else:
-            source_url = reference.strip().rstrip("/")
-            row = self._connection.execute(
+            if not url_key:
+                return None
+            rows = self._connection.execute(
                 """
                 SELECT p.paper_id, p.status
                 FROM papers AS p
                 JOIN provenance AS v ON v.paper_id = p.paper_id
-                WHERE RTRIM(v.source_url, '/') = ?
-                ORDER BY v.provenance_id DESC
-                LIMIT 1
+                WHERE v.url_key = ?
+                GROUP BY p.paper_id
+                ORDER BY MAX(v.provenance_id) DESC
                 """,
-                (source_url,),
-            ).fetchone()
-        if row is None or row["status"] != PaperStatus.DELIVERED.value:
-            return None
-        kinds = ("pdf", "bibtex", "provenance")
+                (url_key,),
+            ).fetchall()
+        # A URL may have deliveries under both the old metadata ID and the
+        # new URL ID in different output directories.
         destination = output_root.resolve()
+        for row in rows:
+            if row["status"] == PaperStatus.DELIVERED.value:
+                paths = self._verified_paths(row["paper_id"], url_key, destination)
+                if paths:
+                    return paths
+        return None
+
+    def _verified_paths(self, paper_id: str, url_key: str, destination: Path) -> dict[str, Path] | None:
+        kinds = ("pdf", "bibtex", "provenance")
         payloads = self._connection.execute(
-            "SELECT payload_json FROM provenance WHERE paper_id = ? ORDER BY provenance_id DESC",
-            (row["paper_id"],),
+            "SELECT url_key, payload_json FROM provenance WHERE paper_id = ? ORDER BY provenance_id DESC",
+            (paper_id,),
         ).fetchall()
         legacy: list[dict[str, Any]] = []
         for entry in payloads:
+            # Pre-upgrade papers without a DOI could share an ID across URLs.
+            if url_key and entry["url_key"] != url_key:
+                continue
             try:
                 payload = json.loads(entry["payload_json"])
                 if not isinstance(payload, dict):
@@ -361,7 +415,7 @@ class Registry:
             WHERE paper_id = ? AND kind IN ('pdf', 'bibtex', 'provenance')
             ORDER BY artifact_id DESC
             """,
-            (row["paper_id"],),
+            (paper_id,),
         ).fetchall()
         known = {(item["kind"], item["path"], item["sha256"]) for item in artifact_rows}
         for payload in legacy:
@@ -369,10 +423,18 @@ class Registry:
                 if not payload and len(artifact_rows) == 3 and len(payloads) == 1:
                     payload = {item["kind"]: item["path"] for item in artifact_rows}
                 paths = {kind: Path(payload[kind]).resolve() for kind in kinds}
-                if all(destination in path.parents and path.is_file()
-                       and (kind, str(path), sha256_file(path)) in known
-                       for kind, path in paths.items()):
-                    return paths
+                if not all(destination in path.parents and path.is_file()
+                           and (kind, str(path), sha256_file(path)) in known
+                           for kind, path in paths.items()):
+                    continue
+                # Legacy artifacts may be valid hashes of another paper that
+                # overwrote the same paths. Check the actual delivery proof.
+                if url_key and any(entry["url_key"] != url_key for entry in payloads):
+                    proof = json.loads(paths["provenance"].read_bytes())
+                    if (not isinstance(proof, dict)
+                            or _url_key(proof.get("official_landing_url")) != url_key):
+                        continue
+                return paths
             except (OSError, ValueError, TypeError, KeyError, RuntimeError):
                 continue
         return None

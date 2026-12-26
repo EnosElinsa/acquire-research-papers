@@ -12,16 +12,21 @@ import os
 import shlex
 import time
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from acquire_research_papers.acquisition.corpus import _HostGuard, _batch_lock, normalized_state
 from acquire_research_papers.acquisition.outcomes import failure_outcome
-from acquire_research_papers.acquisition.router import canonical_landing_url, doi_publisher_host
+from acquire_research_papers.acquisition.router import (
+    canonical_landing_url,
+    doi_publisher_host,
+    landing_url_key,
+)
 from acquire_research_papers.artifacts import atomic_write_bytes, sha256_file
 from acquire_research_papers.delivery import DeliveryResult
-from acquire_research_papers.models import DOI_HOSTS, doi_reference, normalize_paper_url
+from acquire_research_papers.models import DOI_HOSTS, doi_reference
 
 LEDGER_FILE = "fetch-ledger.jsonl"
 MAX_INPUTS = 1000
@@ -41,7 +46,7 @@ def _key(value: str) -> str:
         return f"doi:{doi}"
     # Paper IDs in the path or query can be case-sensitive (e.g. OpenReview).
     try:
-        return "url:" + normalize_paper_url(value)
+        return "url:" + landing_url_key(value)
     except ValueError:
         return "invalid:" + value
 
@@ -182,8 +187,17 @@ class FetchListWorkflow:
                     row = _row(index, value, {"error_code": "contract_error",
                                               "message": "cannot verify delivered files"})
                 ledger.extend((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode())
-                atomic_write_bytes(ledger_path, bytes(ledger))
-                rows.append(row)
+                try:
+                    atomic_write_bytes(ledger_path, bytes(ledger))
+                    rows.append(row)
+                except KeyboardInterrupt:
+                    # Ctrl+C may arrive after the atomic replacement but before append.
+                    # Count the row only when the entire checkpoint matches this run.
+                    if len(rows) < index:
+                        with suppress(OSError), ledger_path.open("rb") as stream:
+                            if stream.read(len(ledger) + 1) == ledger:
+                                rows.append(row)
+                    raise
                 self._progress({"event": "paper_finished", "index": index, "total": total,
                                 "state": row["state"], "error_code": row["error_code"]})
         except KeyboardInterrupt:

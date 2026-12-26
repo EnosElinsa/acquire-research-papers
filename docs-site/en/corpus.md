@@ -20,6 +20,10 @@ Two pending states are expected:
 
 ## Checkpoints and reruns
 
+**Development build (unreleased).** Resume checks the specification and saved files against the manifest before contacting a source. New manifests include hashes for diagnostics and any pending metadata queue. Older v2 manifests can still be read with fewer checks. If files disagree, restore the complete checkpoint from a backup or use a fresh output directory. Also use a new directory after a review or selection manifest has been written. Keep `--result-file` outside the run.
+
+Crossref and OpenAlex count distinct source IDs per collection or source. An early end before the promised total, a repeated page with no new IDs or a missing ID leaves coverage incomplete. Check the diagnostics and retry before review. DOI enrichment keeps only responses for the requested batch.
+
 Discovery artifacts are checkpoints. Rerunning the same directory reuses completed slices and retries incomplete providers rather than starting the whole task again. Slices that carry a `possible_upstream_lag` warning are read again, and missing abstracts are looked up again; finished slices are not fetched again.
 
 Venue presets let a specification name a venue by its short name, such as `name: INFOCOM` or `name: IEEE TMC`; [source support](sources.md#venue-presets) lists what they cover. Run `arp sources --spec <corpus.yaml>` before discovery to see per-venue/year gaps offline.

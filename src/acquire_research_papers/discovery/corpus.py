@@ -5,7 +5,10 @@ import io
 import json
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping
+import shutil
+import tempfile
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 from pathlib import Path
@@ -941,6 +944,107 @@ ENRICHMENT_LABEL_SUFFIX = ":doi-batch"
 ENRICHMENT_PHASES = frozenset({"doi-enrichment", "enrich"})
 
 
+_CHECKPOINT_FILES = {
+    "candidates": "candidates.jsonl",
+    "evidence_packets": "evidence-packets.jsonl",
+    "coverage": "coverage.jsonl",
+    "discovery_errors_file": "discovery-errors.jsonl",
+}
+_PENDING_FILE = "pending-metadata.csv"
+_MANIFEST_FILE = "discovery-manifest.json"
+
+
+@contextmanager
+def _checkpoint_write(root: Path) -> Iterator[None]:
+    """Restore the previous checkpoint if any of the atomic file writes fail."""
+    names = (*_CHECKPOINT_FILES.values(), _PENDING_FILE, _MANIFEST_FILE)
+    backup = Path(tempfile.mkdtemp(prefix=".arp-checkpoint-", dir=root))
+    keep_backup = False
+    try:
+        for name in names:
+            if (root / name).is_file():
+                shutil.copy2(root / name, backup / name)
+        try:
+            yield
+        except BaseException:
+            for name in names:
+                try:
+                    if (backup / name).is_file():
+                        (backup / name).replace(root / name)
+                    else:
+                        (root / name).unlink(missing_ok=True)
+                except OSError:
+                    # A locked target must not prevent restoring the remaining files.
+                    keep_backup = True
+            if keep_backup:
+                raise OSError(f"discovery rollback incomplete; remaining backups in {backup.name}")
+            raise
+    finally:
+        if not keep_backup:
+            shutil.rmtree(backup)
+
+
+def _discovery_status(incomplete: int, pending: int) -> str:
+    if incomplete:
+        return "coverage_incomplete"
+    return "metadata_pending" if pending else "review_required"
+
+
+def _checkpoint(root: Path) -> dict[str, Any]:
+    """Validate all resumable files before reading even one record as a seed."""
+    for name in ("review-manifest.json", "selection-manifest.json"):
+        if (root / name).exists() or (root / name).is_symlink():
+            raise ValueError("corpus review is frozen; use a new discovery output directory")
+    manifest_path = root / _MANIFEST_FILE
+    outputs = (*_CHECKPOINT_FILES.values(), _PENDING_FILE)
+    for name in ("request-spec.json", _MANIFEST_FILE, *outputs):
+        path = root / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"invalid discovery artifact: {name}")
+    if not manifest_path.is_file():
+        if any((root / name).exists() for name in outputs):
+            raise ValueError("missing discovery manifest; use a new output directory")
+        return {}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("schema_version") != 2
+        or manifest.get("phase") != "discovery"
+        or manifest.get("request") != "request-spec.json"
+    ):
+        raise ValueError("invalid discovery manifest")
+    for field, name in _CHECKPOINT_FILES.items():
+        path = root / name
+        if manifest.get(field) != name or not path.is_file():
+            raise ValueError(f"invalid or missing discovery artifact: {name}")
+        key = field.removesuffix("_file") + "_sha256"
+        # Earlier schema 2 runs recorded the diagnostic count only.
+        if field == "discovery_errors_file" and key not in manifest:
+            continue
+        if manifest.get(key) != sha256_file(path):
+            raise ValueError(f"discovery artifact hash mismatch: {name}")
+    for key in ("candidate_count", "reviewable", "hard_gate_failed", "pending_metadata",
+                "coverage_incomplete", "discovery_errors"):
+        if type(manifest.get(key)) is not int or manifest[key] < 0:
+            raise ValueError(f"invalid discovery count: {key}")
+    expected_pending = _PENDING_FILE if manifest["pending_metadata"] else None
+    if manifest.get("pending_metadata_file") != expected_pending:
+        raise ValueError("invalid pending metadata filename")
+    if manifest["pending_metadata"]:
+        pending = root / _PENDING_FILE
+        if not pending.is_file() or (
+            "pending_metadata_sha256" in manifest
+            and sha256_file(pending) != manifest["pending_metadata_sha256"]
+        ):
+            raise ValueError("missing or changed pending metadata")
+    elif (root / _PENDING_FILE).exists():
+        raise ValueError("unexpected pending metadata file")
+    labels = manifest.get("provider_coverage", [])
+    if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+        raise ValueError("invalid discovery provider coverage")
+    return manifest
+
+
 class CorpusDiscoveryWorkflow:
     """Enumerate and prepare immutable evidence without freezing a selection."""
 
@@ -1031,18 +1135,37 @@ class CorpusDiscoveryWorkflow:
             and (state is None or item.state == state)
         )
 
+    @classmethod
+    def _incomplete_count(
+        cls,
+        expected: tuple[tuple[VenueScope, int], ...],
+        coverage: tuple[CoverageSlice, ...],
+        diagnostics: tuple[DiscoveryDiagnostic, ...],
+    ) -> int:
+        if expected:
+            return sum(
+                not any(cls._covers(item, venue, year, state="complete") for item in coverage)
+                for venue, year in expected
+            )
+        if diagnostics and not coverage:
+            return 1
+        return sum(item.state != "complete" for item in coverage)
+
     def run(self, spec: dict[str, Any], output: Path) -> CorpusDiscoveryResult:
         destination = output.resolve()
         destination.mkdir(parents=True, exist_ok=True)
         request_path = destination / "request-spec.json"
-        manifest_path = destination / "discovery-manifest.json"
+        manifest_path = destination / _MANIFEST_FILE
         fingerprint = self._fingerprint(spec)
+        prior_manifest = _checkpoint(destination)
         if request_path.is_file():
             previous_spec = json.loads(request_path.read_text(encoding="utf-8"))
             if self._fingerprint(previous_spec) != fingerprint:
                 raise ValueError("discovery output belongs to a different corpus specification")
-        elif manifest_path.is_file():
-            raise ValueError("discovery output contains an incompatible legacy run")
+            if prior_manifest and prior_manifest.get("request_sha256") != fingerprint:
+                raise ValueError("invalid discovery request fingerprint")
+        elif prior_manifest:
+            raise ValueError("missing discovery request specification")
         else:
             self._write_json(request_path, spec)
 
@@ -1051,21 +1174,34 @@ class CorpusDiscoveryWorkflow:
         candidates_path = destination / "candidates.jsonl"
         coverage_path = destination / "coverage.jsonl"
         diagnostics_path = destination / "discovery-errors.jsonl"
-        prior_candidates = tuple(
-            CandidateMetadata.from_dict(record)
-            for record in self._read_jsonl(candidates_path)
-        )
-        prior_coverage = tuple(
-            CoverageSlice(**record) for record in self._read_jsonl(coverage_path)
-        )
-        prior_diagnostics = tuple(
-            DiscoveryDiagnostic(**record) for record in self._read_jsonl(diagnostics_path)
-        )
-        prior_manifest = (
-            json.loads(manifest_path.read_text(encoding="utf-8"))
-            if manifest_path.is_file()
-            else {}
-        )
+        try:
+            records = self._read_jsonl(candidates_path)
+            prior_candidates = tuple(CandidateMetadata.from_dict(record) for record in records)
+            prior_coverage = tuple(CoverageSlice(**row) for row in self._read_jsonl(coverage_path))
+            prior_diagnostics = tuple(
+                DiscoveryDiagnostic(**row) for row in self._read_jsonl(diagnostics_path)
+            )
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("invalid discovery checkpoint records") from exc
+        expected_slices = self._expected_slices(request)
+        if prior_manifest:
+            counts = {
+                "candidate_count": len(records),
+                "discovery_errors": len(prior_diagnostics),
+                "coverage_incomplete": self._incomplete_count(
+                    expected_slices, prior_coverage, prior_diagnostics
+                ),
+            }
+            for field, decision in (("reviewable", "review_required"),
+                                    ("pending_metadata", "metadata_pending"),
+                                    ("hard_gate_failed", "hard_gate_failed")):
+                counts[field] = sum(row.get("decision") == decision for row in records)
+            if any(prior_manifest[key] != count for key, count in counts.items()):
+                raise ValueError("discovery checkpoint count mismatch")
+            status = _discovery_status(counts["coverage_incomplete"], counts["pending_metadata"])
+            if prior_manifest.get("status") != status:
+                raise ValueError("invalid discovery checkpoint status")
+        del records
         prior_legacy = tuple(str(value) for value in prior_manifest.get("provider_coverage", ()))
         retryable_providers = {
             item.provider_id for item in prior_diagnostics if item.retryable
@@ -1083,9 +1219,6 @@ class CorpusDiscoveryWorkflow:
             if item.error_code in COVERAGE_WARNING_CODES and item.year is not None
         }
         recheck_labels = {f"{provider}:{venue}:{year}" for provider, venue, year in recheck_keys}
-        # Candidates still without an abstract are looked up again on every rerun, including
-        # through enrichers that already finished or that a newly added API key enables.
-        refresh_enrichment = int(prior_manifest.get("pending_metadata") or 0) > 0
         completed_slices = frozenset(
             label
             for label in (
@@ -1093,34 +1226,27 @@ class CorpusDiscoveryWorkflow:
                 *(item.label for item in prior_coverage if item.state == "complete"),
             )
             if label not in recheck_labels
-            and not (refresh_enrichment and label.endswith(ENRICHMENT_LABEL_SUFFIX))
+            # Retried enumeration may have returned previously unseen DOIs.
+            and not label.endswith(ENRICHMENT_LABEL_SUFFIX)
         )
-        expected_slices = self._expected_slices(request)
-        if expected_slices:
-            prior_coverage_complete = all(
-                any(
-                    self._covers(item, venue, year, state="complete")
-                    for item in prior_coverage
-                )
-                for venue, year in expected_slices
-            )
-        else:
-            prior_coverage_complete = not any(
-                item.state != "complete" for item in prior_coverage
-            )
-        prior_is_complete = bool(prior_manifest) and (
-            prior_coverage_complete
-            and not any(item.retryable for item in prior_diagnostics)
+        if (
+            prior_manifest.get("status") == "review_required"
+            and not retryable_providers
             and not recheck_labels
-            and not refresh_enrichment
-        )
-        if prior_is_complete:
-            batch = DiscoveryBatch()
-        else:
-            resume_request = request.with_completed_slices(
-                completed_slices
-            ).with_seed_candidates(prior_candidates).with_seed_coverage(prior_coverage)
-            batch = self.discoverer(resume_request)
+        ):
+            return CorpusDiscoveryResult(
+                status=prior_manifest["status"], candidates_path=candidates_path,
+                evidence_path=destination / "evidence-packets.jsonl", pending_metadata_path=None,
+                diagnostics_path=diagnostics_path, coverage_path=coverage_path,
+                request_path=request_path, manifest_path=manifest_path,
+                reviewable=prior_manifest["reviewable"], pending_metadata=0,
+                hard_gate_failed=prior_manifest["hard_gate_failed"],
+                coverage_incomplete=prior_manifest["coverage_incomplete"],
+            )
+        resume_request = request.with_completed_slices(
+            completed_slices
+        ).with_seed_candidates(prior_candidates).with_seed_coverage(prior_coverage)
+        batch = self.discoverer(resume_request)
 
         merged: dict[str, CandidateMetadata] = {}
         for candidate in (*prior_candidates, *batch.candidates):
@@ -1145,23 +1271,20 @@ class CorpusDiscoveryWorkflow:
             sorted(coverage_by_key.values(), key=lambda item: self._coverage_key(item))
         )
 
-        if prior_is_complete:
-            diagnostics = prior_diagnostics
-        else:
-            rerun_keys = {
-                self._coverage_key(item) for item in batch.coverage
-            } - unfinished_rechecks
-            diagnostics = tuple(
-                item
-                for item in prior_diagnostics
-                if (item.provider_id, item.venue, item.year) not in rerun_keys
-                and item.provider_id not in retryable_providers
-                and not (refresh_enrichment and item.phase in ENRICHMENT_PHASES)
-            ) + tuple(
-                item
-                for item in batch.diagnostics
-                if (item.provider_id, item.venue, item.year) not in unfinished_rechecks
-            )
+        rerun_keys = {
+            self._coverage_key(item) for item in batch.coverage
+        } - unfinished_rechecks
+        diagnostics = tuple(
+            item
+            for item in prior_diagnostics
+            if (item.provider_id, item.venue, item.year) not in rerun_keys
+            and item.provider_id not in retryable_providers
+            and item.phase not in ENRICHMENT_PHASES
+        ) + tuple(
+            item
+            for item in batch.diagnostics
+            if (item.provider_id, item.venue, item.year) not in unfinished_rechecks
+        )
 
         real_coverage = tuple(
             item for item in coverage if item.provider_id != "discovery"
@@ -1229,8 +1352,7 @@ class CorpusDiscoveryWorkflow:
 
         legacy_coverage = tuple(
             dict.fromkeys((
-                *(label for label in resumable_legacy
-                  if not (refresh_enrichment and label.endswith(ENRICHMENT_LABEL_SUFFIX))),
+                *(label for label in resumable_legacy if not label.endswith(ENRICHMENT_LABEL_SUFFIX)),
                 *batch.covered_slices,
             ))
         )
@@ -1278,97 +1400,84 @@ class CorpusDiscoveryWorkflow:
                     "reasons": reasons,
                 }
             )
-        candidates_path = destination / "candidates.jsonl"
-        self._write_jsonl(candidates_path, candidate_records)
+        with _checkpoint_write(destination):
+            self._write_jsonl(candidates_path, candidate_records)
 
-        evidence_path = destination / "evidence-packets.jsonl"
-        self._write_jsonl(
-            evidence_path,
-            (packet.to_dict() for packet in sorted(packets, key=lambda item: item.candidate_id)),
-        )
+            evidence_path = destination / "evidence-packets.jsonl"
+            self._write_jsonl(
+                evidence_path,
+                (packet.to_dict() for packet in sorted(packets, key=lambda item: item.candidate_id)),
+            )
 
-        pending_path = destination / "pending-metadata.csv"
-        pending_buffer = io.StringIO(newline="")
-        pending_writer = csv.writer(pending_buffer)
-        pending_writer.writerow(
-            [
-                "candidate_id",
-                "title",
-                "year",
-                "venue",
-                "metadata_state",
-                "missing_fields",
-            ]
-        )
-        for packet in sorted(pending_packets, key=lambda item: item.candidate_id):
-            missing_fields = []
-            if not packet.title:
-                missing_fields.append("title")
-            if not packet.abstract:
-                missing_fields.append("abstract")
+            pending_path = destination / _PENDING_FILE
+            pending_buffer = io.StringIO(newline="")
+            pending_writer = csv.writer(pending_buffer)
             pending_writer.writerow(
                 [
-                    packet.candidate_id,
-                    packet.title,
-                    packet.year,
-                    packet.venue,
-                    packet.metadata_state,
-                    ";".join(missing_fields),
+                    "candidate_id",
+                    "title",
+                    "year",
+                    "venue",
+                    "metadata_state",
+                    "missing_fields",
                 ]
             )
-        atomic_write_bytes(pending_path, pending_buffer.getvalue().encode("utf-8-sig"))
-        if not pending_packets:
-            pending_path.unlink(missing_ok=True)
-            pending_path = None
-
-        self._write_jsonl(diagnostics_path, (asdict(item) for item in diagnostics))
-        self._write_jsonl(coverage_path, (item.to_dict() for item in coverage))
-
-        if expected_slices:
-            coverage_incomplete = sum(
-                not any(
-                    self._covers(item, venue, year, state="complete")
-                    for item in coverage
+            for packet in sorted(pending_packets, key=lambda item: item.candidate_id):
+                missing_fields = []
+                if not packet.title:
+                    missing_fields.append("title")
+                if not packet.abstract:
+                    missing_fields.append("abstract")
+                pending_writer.writerow(
+                    [
+                        packet.candidate_id,
+                        packet.title,
+                        packet.year,
+                        packet.venue,
+                        packet.metadata_state,
+                        ";".join(missing_fields),
+                    ]
                 )
-                for venue, year in expected_slices
-            )
-        else:
-            coverage_incomplete = sum(item.state != "complete" for item in coverage)
-        if diagnostics and not coverage and not expected_slices:
-            coverage_incomplete = max(1, coverage_incomplete)
-        reviewable = sum(packet.metadata_state == "ready" for packet in packets)
-        coverage_warnings = tuple(
-            item for item in diagnostics if item.error_code in COVERAGE_WARNING_CODES)
-        if coverage_incomplete:
-            run_status = "coverage_incomplete"
-        elif pending_packets:
-            run_status = "metadata_pending"
-        else:
-            run_status = "review_required"
-        manifest = {
-            "schema_version": 2,
-            "phase": "discovery",
-            "status": run_status,
-            "request_sha256": fingerprint,
-            "candidate_count": len(candidate_records),
-            "reviewable": reviewable,
-            "pending_metadata": len(pending_packets),
-            "hard_gate_failed": hard_gate_failed,
-            "coverage_incomplete": coverage_incomplete,
-            "discovery_errors": len(diagnostics),
-            "coverage_warnings": len(coverage_warnings),
-            "provider_coverage": list(complete_labels),
-            "request": request_path.name,
-            "coverage": coverage_path.name,
-            "coverage_sha256": sha256_file(coverage_path),
-            "candidates": candidates_path.name,
-            "candidates_sha256": sha256_file(candidates_path),
-            "evidence_packets": evidence_path.name,
-            "evidence_packets_sha256": sha256_file(evidence_path),
-            "pending_metadata_file": pending_path.name if pending_path else None,
-            "discovery_errors_file": diagnostics_path.name,
-        }
-        self._write_json(manifest_path, manifest)
+            if pending_packets:
+                atomic_write_bytes(pending_path, pending_buffer.getvalue().encode("utf-8-sig"))
+            else:
+                pending_path.unlink(missing_ok=True)
+                pending_path = None
+
+            self._write_jsonl(diagnostics_path, (asdict(item) for item in diagnostics))
+            self._write_jsonl(coverage_path, (item.to_dict() for item in coverage))
+
+            coverage_incomplete = self._incomplete_count(expected_slices, coverage, diagnostics)
+            reviewable = sum(packet.metadata_state == "ready" for packet in packets)
+            coverage_warnings = tuple(
+                item for item in diagnostics if item.error_code in COVERAGE_WARNING_CODES)
+            run_status = _discovery_status(coverage_incomplete, len(pending_packets))
+            manifest = {
+                "schema_version": 2,
+                "phase": "discovery",
+                "status": run_status,
+                "request_sha256": fingerprint,
+                "candidate_count": len(candidate_records),
+                "reviewable": reviewable,
+                "pending_metadata": len(pending_packets),
+                "hard_gate_failed": hard_gate_failed,
+                "coverage_incomplete": coverage_incomplete,
+                "discovery_errors": len(diagnostics),
+                "coverage_warnings": len(coverage_warnings),
+                "provider_coverage": list(complete_labels),
+                "request": request_path.name,
+                "coverage": coverage_path.name,
+                "coverage_sha256": sha256_file(coverage_path),
+                "candidates": candidates_path.name,
+                "candidates_sha256": sha256_file(candidates_path),
+                "evidence_packets": evidence_path.name,
+                "evidence_packets_sha256": sha256_file(evidence_path),
+                "pending_metadata_file": pending_path.name if pending_path else None,
+                "discovery_errors_file": diagnostics_path.name,
+                "discovery_errors_sha256": sha256_file(diagnostics_path),
+                **({"pending_metadata_sha256": sha256_file(pending_path)} if pending_path else {}),
+            }
+            self._write_json(manifest_path, manifest)
         self._report(
             "artifacts_written",
             candidates=len(candidate_records),

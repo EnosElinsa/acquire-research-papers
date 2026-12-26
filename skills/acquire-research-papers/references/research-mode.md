@@ -30,6 +30,8 @@ Candidates are filtered by the current scope and reranked with the new results. 
 
 To explain a change across searches, use `arp compare research --run <first> --run <second> [--run <third>]` in extension order. This offline command checks the hashes and returns adjacent `steps` with `added`, `removed` and `changed` papers. Inspect removal reasons, rank shifts, source and route changes, and before/after search signals. If needed, save JSON via `--result-file` outside all run directories. Respect `limited_route_detail` and `lineage: brief_and_candidates_only`. Older links cannot distinguish runs with identical briefs and candidates. Never infer a query from a pass name, equate a removal with an exclusion decision, or skip review of retained papers.
 
+When `query_trends` is present (development builds), inspect `rounds_with_new` against `measured_rounds` per query. Check partial failures and search depth before interpreting a trend. Each paper is credited to its first query before the ranking cutoff, so sums across rounds may include a returning paper twice. Never treat unmeasured snapshots, fully reused requests, unavailable sources or failed searches as zero-yield evidence.
+
 ## Review the snapshot
 
 Discovery writes an immutable `research-candidates.jsonl` snapshot, `citation-graph.json`, and `research-run.json`. Do not edit them. Review every candidate and write one JSONL decision per packet using `schemas/research-review-decision.schema.json`, preserving `candidate_id` and `candidate_sha256`. Run:

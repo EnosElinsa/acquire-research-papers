@@ -47,6 +47,10 @@ direct_hosts = ["api.crossref.org"]
 
 `route: direct` 表示命中了这项直连设置。删除该条目即可恢复默认。设置 `ARP_DIRECT_HOSTS` 时以环境变量替代文件列表，空字符串表示清空列表。仅填写完整主机名，不要附带通配符、协议、凭据或端口。该配置作用于 Python HTTP 客户端及 DOI 解析，保留证书验证，不改变其他站点或浏览器设置，也不会因请求失败而自动切换线路。遇到 401 或 403 请核实访问权限，遇到 429 请等待，遇到 5xx 可稍后重试。
 
+首次创建配置时先执行 `arp config init`，再追加网络配置，并保留原有的 `[credentials]`。
+
+开发版离线运行 `doctor` 时会显示路由设置的来源与主机数量 `direct_host_count`，隐藏具体域名。`network.status: checked` 只表示列表格式正确。启用远程检查后才会创建诊断客户端、测试连接。代理或 TLS 配置错误可能导致请求未发出（`remote.checked: false`），此时先检查代理地址和证书路径。
+
 ## 命名院校档案
 
 下列 `arp` 是 `python <skill-directory>/scripts/arp.py` 的简写。
