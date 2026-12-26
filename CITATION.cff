@@ -12,7 +12,7 @@ authors:
   - family-names: Cai
     given-names: Zhiyuan
     alias: EnosElinsa
-version: 0.18.0
+version: 0.19.0
 date-released: "2026-12-26"
 license: MIT
 repository-code: "https://github.com/EnosElinsa/acquire-research-papers"

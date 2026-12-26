@@ -53,7 +53,8 @@ Only include the location actually installed if the other location does not exis
 `arp doctor --agent-host <host>` (or `--host <host>`) is a local inventory. `--skill-directory` selects an explicit path; otherwise a user directory is assumed, or `--project-root` selects a workspace path. It reports Python/runtime versions, the skill manifest, runtime schemas, executable presence, non-secret configuration state, and optional dependency presence. It neither bootstraps another runtime nor opens a browser.
 
 - `--check-host-version` opts into running only the selected CLI executable with `--version`; IDE version detection remains unknown.
-- `--remote-check` opts into a credential-free Crossref reachability probe. It does not test keyed providers, publisher permissions, or institution access.
+- `--remote-check` checks Crossref by default. Add `doi`, `ijcai`, `ijcai-www`, `springer` or `cvf` to check one public endpoint without API keys or following redirects. This does not establish publisher or institutional access.
+- The Python client uses system settings unless an exact host is in `[network] direct_hosts` in `config.toml`. The process variable `ARP_DIRECT_HOSTS` replaces the list with comma-separated host names. Keep TLS verification enabled. Do not change routes to get past an access refusal.
 - `host_load: unverified` means the host has not confirmed loading or invocation. File presence is not proof of host integration.
 - A configured key is not proof of current API entitlement; legacy DPAPI is reported as unchecked by this local inventory.
 - Institution access remains `unverified`; use `arp config ieee doctor --profile <id> --reference <representative-IEEE-reference>` for a separate live check. An open-access paper does not establish subscription access.

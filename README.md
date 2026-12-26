@@ -65,12 +65,12 @@ The standard-library launcher reads `runtime.json`, downloads the fixed release 
 
 ### Release downloads and manual installation
 
-The [v0.18.0 release](https://github.com/EnosElinsa/acquire-research-papers/releases/tag/v0.18.0) provides:
+The [v0.19.0 release](https://github.com/EnosElinsa/acquire-research-papers/releases/tag/v0.19.0) provides:
 
 | Asset | Use |
 | --- | --- |
-| `acquire-research-papers-skill-0.18.0.zip` | Extract and copy the contained `acquire-research-papers/` folder to a new skill directory. It contains instructions, references, schemas, a launcher, and the pinned runtime manifest. |
-| `acquire_research_papers-0.18.0-py3-none-any.whl` | Install the CLI independently with `uv tool install <wheel-path>`, or supply its absolute path as `ARP_LOCAL_WHEEL` when bootstrapping offline. The launcher still verifies the manifest digest. |
+| `acquire-research-papers-skill-0.19.0.zip` | Extract and copy the contained `acquire-research-papers/` folder to a new skill directory. It contains instructions, references, schemas, a launcher, and the pinned runtime manifest. |
+| `acquire_research_papers-0.19.0-py3-none-any.whl` | Install the CLI independently with `uv tool install <wheel-path>`, or supply its absolute path as `ARP_LOCAL_WHEEL` when bootstrapping offline. The launcher still verifies the manifest digest. |
 | `SHA256SUMS` | Compare downloaded asset hashes with `Get-FileHash <path> -Algorithm SHA256` on PowerShell or `sha256sum <path>` on Linux. |
 
 Do not copy the source archive or a developer checkout into the skill directory. See [SUPPORT.md](https://github.com/EnosElinsa/acquire-research-papers/blob/main/SUPPORT.md) for bootstrap and migration troubleshooting.
@@ -139,7 +139,7 @@ An inaccessible paper stays in the frozen selection and is written to `manual-do
 A defensible literature investigation needs more than one keyword query. The skill searches with four complementary passes (direct terminology, mechanism decomposition, citation expansion, and falsification) in an explicit, resumable pipeline:
 
 - `discover research` searches Crossref plus configured Semantic Scholar/OpenAlex sources and expands a bounded citation graph into `citation-graph.json`. `search-saturation.json` records whether the last query passes and graph steps were still adding new papers, and its signals say whether to broaden the brief or widen the graph. Discovery returns `status: review_required`.
-- To broaden the same question, run `arp discover research --brief wider.yaml --extend <research-run>`. It retries failed requests and adds new searches to the verified candidates. Review the new snapshot in the directory containing the returned `run_manifest`. The original selection stays frozen. Compare consecutive snapshots offline with `arp compare research --run run-1 --run run-2` (development branch).
+- To broaden the same question, run `arp discover research --brief wider.yaml --extend <research-run>`. It retries failed requests and adds new searches to the verified candidates. Review the new snapshot in the directory containing the returned `run_manifest`. The original selection stays frozen. Compare consecutive snapshots offline with `arp compare research --run run-1 --run run-2`.
 - `review research` requires one explicit agent include/exclude decision for every hash-bound candidate, then freezes the closest papers for full-text checking.
 - `acquire research` reuses the official publisher workflow and parses verified PDFs through the MinerU cache.
 - `evidence research` verifies paper IDs, hashes, claims, locations, and excerpts before writing the report; `--export-csv` adds `papers.csv` and `claim-coverage.csv`.

@@ -70,13 +70,13 @@ An extension rechecks the old candidates against the new scope, merges the resul
 
 The CLI reuses successful requests with matching provider, scope, terms or graph direction and depth. It retries failed requests and repeats searches after empty or truncated snapshots. Older runs without verified request history can supply candidates only. Growth signals carry over when the scope is unchanged and the corresponding steps yield no new measurements. Step counts describe this extension.
 
-The development CLI retries built-in requests once when extending an older snapshot that may have cached malformed responses. An explicit empty list is a valid response. Conflicting records are skipped while other results from the request are kept. Save `--result-file` outside the input and output runs and separately from the brief, decisions and evidence files, including on errors.
+The CLI repeats built-in requests when extending a pre-0.19 snapshot that may have cached malformed responses. An explicit empty list is a valid response. Conflicting records are skipped while other results from the request are kept. Save `--result-file` outside the input and output runs and separately from the brief, decisions and evidence files, including on errors.
 
 Keep the PDF, parsed Markdown and review files available. Evidence import checks both files on disk and requires one full-text entry per selected paper. Later imports also verify the evidence manifest and previously validated reviews. If a parse has expired, run `acquire research` again and review any changed text before importing evidence.
 
 ## Compare searches {#compare-searches}
 
-Available in the development CLI. Give at least two consecutive snapshots of the same question, oldest first. Use the actual directories returned by `--extend`.
+Give at least two consecutive snapshots of the same question, oldest first. Use the actual directories returned by `--extend`.
 
 ```text
 arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.json

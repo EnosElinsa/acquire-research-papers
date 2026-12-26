@@ -36,7 +36,7 @@ API precedence is explicit process environment → one selected file; file selec
 
 ## Check a connection {#network}
 
-In the development CLI, run `uv run arp doctor --agent-host codex --remote-check` for Crossref. Append `doi`, `ijcai`, `ijcai-www`, `springer` or `cvf` to select one other public endpoint. The check makes one GET without API credentials, stops at redirects and reports the HTTP status or a connection error. It does not test access to a PDF. Without `--remote-check` the doctor stays offline.
+Run `arp doctor --agent-host codex --remote-check` for Crossref. Append `doi`, `ijcai`, `ijcai-www`, `springer` or `cvf` to select one other public endpoint. The check makes one GET without API credentials, stops at redirects and reports the HTTP status or a connection error. It does not test access to a PDF. Without `--remote-check` the doctor stays offline.
 
 `route: system` uses the HTTP client's normal environment and platform settings. It does not confirm that a proxy handled the request. To test an exact host directly, set `ARP_DIRECT_HOSTS` to a comma-separated list for one process. If the connection is more reliable and direct access is appropriate on your network, add this section to the existing `config.toml` shown by `arp config path`.
 

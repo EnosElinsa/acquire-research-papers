@@ -36,7 +36,7 @@ API 优先级为显式进程环境 → 一个选定文件；文件选择为 `--e
 
 ## 诊断连接 {#network}
 
-在开发版项目目录运行 `uv run arp doctor --agent-host codex --remote-check`，默认检查 Crossref。也可以在末尾加上 `doi`、`ijcai`、`ijcai-www`、`springer` 或 `cvf`，每次只检查一个公开地址。命令仅发出一次 GET，不附带 API 凭据，不跟随重定向，报告 HTTP 状态或连接错误。连通测试不能证明有权下载 PDF。不加 `--remote-check` 时只做本地检查。
+运行 `arp doctor --agent-host codex --remote-check`，默认检查 Crossref。也可以在末尾加上 `doi`、`ijcai`、`ijcai-www`、`springer` 或 `cvf`，每次只检查一个公开地址。命令仅发出一次 GET，不附带 API 凭据，不跟随重定向，报告 HTTP 状态或连接错误。连通测试不能证明有权下载 PDF。不加 `--remote-check` 时只做本地检查。
 
 `route: system` 表示沿用 HTTP 客户端的环境变量和系统设置，无法据此断定请求经过了代理。要单次对照直连效果，可以仅为本次进程设置 `ARP_DIRECT_HOSTS`，多个域名用英文逗号分隔。确认直连更稳定且符合当前网络要求后，在 `arp config path` 指示的现有 `config.toml` 中添加以下配置。
 
