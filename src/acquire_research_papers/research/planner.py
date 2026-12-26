@@ -4,6 +4,8 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from acquire_research_papers.models import doi_reference
+
 
 @dataclass(frozen=True)
 class ResearchQuery:
@@ -49,6 +51,8 @@ class ResearchPlanner:
 
     def build(self, brief: dict[str, Any]) -> ResearchPlan:
         question = str(brief["research_question"]).strip()
+        if not question:
+            raise ValueError("research_question must contain text")
         work = brief.get("work_under_review") or {}
         scenario = str(work.get("scenario") or "").strip()
         mechanism = str(work.get("mechanism") or "").strip()
@@ -57,7 +61,9 @@ class ResearchPlanner:
         constraints = _values(work, "constraints")
         dimensions_text = _joined(scenario, mechanism, *decisions, *objectives, *constraints)
         problem_text = _joined(scenario, *decisions, *objectives, *constraints)
-        seeds = tuple(str(seed).strip() for seed in brief.get("seed_papers") or [] if str(seed).strip())
+        seeds = tuple(dict.fromkeys(
+            doi_reference(value) or value for value in _values(brief, "seed_papers")
+        ))
 
         planned = [
             ResearchQuery(

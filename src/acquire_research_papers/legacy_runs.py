@@ -33,6 +33,7 @@ def status(root: Path) -> dict:
     root = root.resolve()
     steps: dict[str, Any] = {}
     actions: list[Any] = []
+    research: dict[str, Any] | None = None
     for filename, kind in MANIFESTS.items():
         path = root / filename
         if not path.is_file():
@@ -47,7 +48,9 @@ def status(root: Path) -> dict:
                     ("coverage", "coverage_sha256"),
                     ("evidence_packets", "evidence_packets_sha256"),
                     ("reviewed_candidates", "reviewed_candidates_sha256"),
-                    ("full_text_manifest", "full_text_sha256"))
+                    ("full_text_manifest", "full_text_sha256"),
+                    ("evidence_manifest", "evidence_sha256"),
+                    ("validated_reviews", "validated_reviews_sha256"))
         for field, digest in bindings:
             if field not in value or digest not in value:
                 continue
@@ -60,8 +63,36 @@ def status(root: Path) -> dict:
                 SelectionStore.load(path)
                 current = "frozen"
             elif kind == "research":
-                from acquire_research_papers.research.state import read_run_manifest
-                read_run_manifest(root)
+                from acquire_research_papers.research.state import (
+                    load_research_selection, read_run_manifest,
+                )
+                research = read_run_manifest(root)
+                if research.get("selection_manifest"):
+                    selection = load_research_selection(root, research)
+                    if research.get("evidence_manifest"):
+                        from acquire_research_papers.research.evidence_workflow import load_prior_evidence
+                        load_prior_evidence(
+                            root, research, root / "validated-evidence-reviews.jsonl",
+                            selection.manifest["selected_sha256"],
+                        )
+            elif kind in {"fulltext", "evidence"} and research is not None:
+                if value.get("candidate_snapshot_sha256") != research.get("candidates_sha256"):
+                    raise ValueError("research snapshot changed")
+                if value.get("full_text_sha256") != research.get("full_text_sha256"):
+                    raise ValueError("research full-text snapshot changed")
+                if "selection_sha256" in research and (
+                    value.get("selection_sha256") != research["selection_sha256"]
+                ):
+                    raise ValueError("research selection changed")
+                if kind == "fulltext" and current == "evidence_required" and (
+                    research.get("phase") == "evidence"
+                ):
+                    # The handoff to evidence has happened. Do not prompt a completed
+                    # run to start evidence review again.
+                    current = "complete"
+                if kind == "evidence" and steps["research"]["status"] == "stale":
+                    current = "stale"
+                    diagnostics.append({"reason": "research_binding_changed"})
             elif kind == "author":
                 if value.get("sha256") != content_hash({k: v for k, v in value.items() if k != "sha256"}):
                     # Legacy author hashes use default separators rather than canonical JSON.
@@ -74,7 +105,7 @@ def status(root: Path) -> dict:
             elif kind == "acquisition":
                 rows_path = _bound(root, value["acquisition_manifest"])
                 interrupted = value.get("status") == "in_progress"
-                rows = [json.loads(line) for line in rows_path.read_text(encoding="utf-8").splitlines()
+                rows = [json.loads(line) for line in rows_path.read_text(encoding="utf-8-sig").split("\n")
                         if line.strip()] if rows_path.is_file() or not interrupted else []
                 identities = [row.get("selection_id") for row in rows]
                 if None in identities or len(set(identities)) != len(rows):

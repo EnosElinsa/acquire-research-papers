@@ -86,3 +86,17 @@ def test_elsevier_link_resolver_maps_to_the_manual_sciencedirect_route() -> None
     )
     with pytest.raises(AccessRequired, match="manual-fetch"):
         resolver.resolve("10.1016/j.comcom.2021.01.001")
+
+
+def test_resolver_decodes_doi_url_path_once_and_rejects_malformed_urls(monkeypatch):
+    resolver = Resolver.empty()
+    seen = []
+    monkeypatch.setattr(resolver.doi_resolver, "resolve",
+                        lambda doi: seen.append(doi) or "https://example.org/article")
+    for value in ["https://www.doi.org/10.1109%2Fx%2520?ref=abc", "doi:10.1109/x%20"]:
+        assert resolver._landing_url(value) == "https://example.org/article"
+    assert seen == ["10.1109/x%20", "10.1109/x%20"]
+    for value in ["https://[bad", "https://doi.org/10.1109/x%FF"]:
+        with pytest.raises(AmbiguousInput):
+            resolver._landing_url(value)
+    assert len(seen) == 2

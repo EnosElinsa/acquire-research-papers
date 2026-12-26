@@ -6,13 +6,13 @@ import sqlite3
 import threading
 import unicodedata
 import uuid
+import weakref
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from acquire_research_papers.artifacts import sha256_file
-from acquire_research_papers.models import ErrorCode, PaperStatus, normalize_doi
+from acquire_research_papers.models import ErrorCode, PaperStatus, doi_reference, normalize_doi
 
 
 class StateTransitionError(ValueError):
@@ -58,22 +58,15 @@ def _identity_key(
     )
 
 
-def _doi_reference(value: str) -> str | None:
-    candidate = value.strip()
-    parsed = urlsplit(candidate)
-    if parsed.hostname and parsed.hostname.casefold() in {"doi.org", "dx.doi.org"}:
-        return normalize_doi(parsed.path.lstrip("/"))
-    if re.fullmatch(r"10\.\d{4,9}/\S+", candidate, flags=re.IGNORECASE):
-        return normalize_doi(candidate)
-    return None
-
-
 class Registry:
     def __init__(self, path: Path) -> None:
         self.path = path.resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._connection = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        # Only pass the connection's method. A bound Registry method would keep
+        # the owner alive and defeat cleanup of abandoned or cyclic applications.
+        self._close = weakref.finalize(self, self._connection.close)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
         self._connection.execute("PRAGMA busy_timeout = 5000")
@@ -132,6 +125,8 @@ class Registry:
                 payload_json TEXT,
                 created_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS provenance_by_paper ON provenance(paper_id, provenance_id);
+            CREATE INDEX IF NOT EXISTS provenance_by_url ON provenance(RTRIM(source_url, '/'), provenance_id);
 
             CREATE TABLE IF NOT EXISTS evidence (
                 evidence_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,7 +161,7 @@ class Registry:
         )
 
     def close(self) -> None:
-        self._connection.close()
+        self._close()
 
     def journal_mode(self) -> str:
         row = self._connection.execute("PRAGMA journal_mode").fetchone()
@@ -182,7 +177,10 @@ class Registry:
         venue: str | None = None,
     ) -> str:
         normalized_doi = normalize_doi(doi)
-        identity = _identity_key(title, year, first_author, venue)
+        # Metadata cannot distinguish e.g. two editorials in the same issue. Existing
+        # registries still find their DOI rows through the unique DOI column.
+        identity = (f"doi:{normalized_doi}" if normalized_doi
+                    else _identity_key(title, year, first_author, venue))
         timestamp = _now()
         paper_id = uuid.uuid4().hex
         with self._lock:
@@ -308,7 +306,7 @@ class Registry:
         )
 
     def verified_delivery(self, reference: str, output_root: Path) -> dict[str, Path] | None:
-        doi = _doi_reference(reference)
+        doi = doi_reference(reference)
         if doi:
             row = self._connection.execute(
                 "SELECT paper_id, status FROM papers WHERE doi = ?",
@@ -329,7 +327,33 @@ class Registry:
             ).fetchone()
         if row is None or row["status"] != PaperStatus.DELIVERED.value:
             return None
-
+        kinds = ("pdf", "bibtex", "provenance")
+        destination = output_root.resolve()
+        payloads = self._connection.execute(
+            "SELECT payload_json FROM provenance WHERE paper_id = ? ORDER BY provenance_id DESC",
+            (row["paper_id"],),
+        ).fetchall()
+        legacy: list[dict[str, Any]] = []
+        for entry in payloads:
+            try:
+                payload = json.loads(entry["payload_json"])
+                if not isinstance(payload, dict):
+                    continue
+                if "delivery_sha256" not in payload:
+                    legacy.append(payload)
+                    continue
+                # Every hash and path must come from one successful delivery. The
+                # artifacts table alone retains only the latest path per hash.
+                paths = {kind: Path(payload[kind]).resolve() for kind in kinds}
+                if (all(destination in path.parents for path in paths.values())
+                        and all(path.is_file() and sha256_file(path) == payload["delivery_sha256"][kind]
+                                for kind, path in paths.items())):
+                    return paths
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                continue
+        if not legacy:
+            return None
+        # Older registries bind paths in provenance and hashes in artifacts.
         artifact_rows = self._connection.execute(
             """
             SELECT kind, path, sha256
@@ -339,24 +363,19 @@ class Registry:
             """,
             (row["paper_id"],),
         ).fetchall()
-        artifacts: dict[str, Path] = {}
-        destination = output_root.resolve()
-        for artifact in artifact_rows:
-            kind = str(artifact["kind"])
-            if kind in artifacts:
-                continue
-            path = Path(str(artifact["path"])).resolve()
-            if destination != path and destination not in path.parents:
-                continue
+        known = {(item["kind"], item["path"], item["sha256"]) for item in artifact_rows}
+        for payload in legacy:
             try:
-                valid = path.is_file() and sha256_file(path) == str(artifact["sha256"])
-            except OSError:
-                valid = False
-            if valid:
-                artifacts[kind] = path
-        if set(artifacts) != {"pdf", "bibtex", "provenance"}:
-            return None
-        return artifacts
+                if not payload and len(artifact_rows) == 3 and len(payloads) == 1:
+                    payload = {item["kind"]: item["path"] for item in artifact_rows}
+                paths = {kind: Path(payload[kind]).resolve() for kind in kinds}
+                if all(destination in path.parents and path.is_file()
+                       and (kind, str(path), sha256_file(path)) in known
+                       for kind, path in paths.items()):
+                    return paths
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                continue
+        return None
 
     def events(self, paper_id: str) -> list[dict[str, Any]]:
         rows = self._connection.execute(

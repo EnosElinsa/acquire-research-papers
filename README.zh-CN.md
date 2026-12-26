@@ -65,12 +65,12 @@ python "$skill/scripts/arp.py" config status
 
 ### 发布文件与手动安装
 
-[v0.17.2 发布页](https://github.com/EnosElinsa/acquire-research-papers/releases/tag/v0.17.2)提供：
+[v0.18.0 发布页](https://github.com/EnosElinsa/acquire-research-papers/releases/tag/v0.18.0)提供：
 
 | 文件 | 用途 |
 | --- | --- |
-| `acquire-research-papers-skill-0.17.2.zip` | 解压后，将其中的 `acquire-research-papers/` 文件夹复制到新的 skill 目录。包含指令、参考资料、schemas、启动器和固定运行版本清单。 |
-| `acquire_research_papers-0.17.2-py3-none-any.whl` | 用 `uv tool install <wheel-path>` 单独安装 CLI；也可将其绝对路径设置为 `ARP_LOCAL_WHEEL`，供启动器从本地加载。摘要校验仍然生效。 |
+| `acquire-research-papers-skill-0.18.0.zip` | 解压后，将其中的 `acquire-research-papers/` 文件夹复制到新的 skill 目录。包含指令、参考资料、schemas、启动器和固定运行版本清单。 |
+| `acquire_research_papers-0.18.0-py3-none-any.whl` | 用 `uv tool install <wheel-path>` 单独安装 CLI；也可将其绝对路径设置为 `ARP_LOCAL_WHEEL`，供启动器从本地加载。摘要校验仍然生效。 |
 | `SHA256SUMS` | PowerShell 使用 `Get-FileHash <path> -Algorithm SHA256`，Linux 使用 `sha256sum <path>`，与清单核对下载文件。 |
 
 不要把源码压缩包或开发 checkout 整体复制为 skill。启动和迁移问题见 [SUPPORT.md](https://github.com/EnosElinsa/acquire-research-papers/blob/main/SUPPORT.md)。
@@ -139,6 +139,7 @@ arp evidence research --run <research-run> --records <evidence-review.jsonl>
 可靠的文献调研不能只运行一次关键词搜索。skill 使用四轮互补检索（直接术语、机制拆解、引用扩展和主动证伪），并组织成明确分阶段、可恢复的流程：
 
 - `discover research` 使用 Crossref 以及已配置的 Semantic Scholar/OpenAlex 搜索，并把有边界的引用图扩展写入 `citation-graph.json`。`search-saturation.json` 记录最后几轮查询和引用图步骤是否仍在新增论文，其中的信号说明是否需要扩大 brief 或引用图。发现阶段返回 `status: review_required`。
+- 要扩大同一问题的检索范围，运行 `arp discover research --brief wider.yaml --extend <research-run>`。程序会重试失败请求，把新检索结果与已核验的候选合并。在返回的 `run_manifest` 所在目录评审新快照，原来的冻结选集保持不变。
 - `review research` 要求当前 Agent 对每个哈希绑定候选明确给出 include/exclude 决定，然后冻结需要全文核验的最相近论文。
 - `acquire research` 复用正式出版社获取流程，并通过 MinerU 缓存解析已核验 PDF。
 - `evidence research` 校验论文 ID、哈希、claim、位置和摘录后写出报告；`--export-csv` 增加 `papers.csv` 和 `claim-coverage.csv`。

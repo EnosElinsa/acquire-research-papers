@@ -10,6 +10,7 @@ from acquire_research_papers.artifacts import atomic_write_bytes, sha256_bytes, 
 from acquire_research_papers.discovery.contracts import CandidateMetadata
 from acquire_research_papers.discovery.coordinator import candidate_identity
 from acquire_research_papers.schema_resources import schema
+from acquire_research_papers.selection import SelectionStore
 
 
 def canonical_json(value: Any) -> bytes:
@@ -55,7 +56,7 @@ def encode_packets(candidates: list[CandidateMetadata]) -> bytes:
 
 def load_candidate_packets(path: Path) -> tuple[dict[str, Any], ...]:
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8-sig").split("\n")
     except (OSError, UnicodeError) as exc:
         raise ValueError("research candidate snapshot could not be read") from exc
     packets: list[dict[str, Any]] = []
@@ -81,7 +82,7 @@ def load_candidate_packets(path: Path) -> tuple[dict[str, Any], ...]:
                 raise ValueError("research candidate snapshot contains a duplicate candidate")
             seen.add(expected_id)
             packets.append(packet)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, TypeError, AttributeError, KeyError) as exc:
         raise ValueError("research candidate snapshot is not valid JSON Lines") from exc
     return tuple(packets)
 
@@ -96,7 +97,7 @@ def read_run_manifest(root: Path) -> dict[str, Any]:
     if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
         raise ValueError("research run manifest has an unsupported schema")
     snapshot = resolved_root / str(manifest.get("candidates_file") or "")
-    if snapshot.parent != resolved_root or not snapshot.is_file():
+    if snapshot.parent != resolved_root or snapshot.is_symlink() or not snapshot.is_file():
         raise ValueError("research candidate snapshot path is invalid")
     if sha256_file(snapshot) != manifest.get("candidates_sha256"):
         raise ValueError("research candidate snapshot SHA-256 mismatch")
@@ -105,6 +106,16 @@ def read_run_manifest(root: Path) -> dict[str, Any]:
         "brief_sha256"
     ):
         raise ValueError("research brief SHA-256 mismatch")
+    # Earlier runs pin only the brief and candidate packets. New runs also bind the
+    # plan, graph and saturation record used by follow-ups and evidence reports.
+    for key, name in (("research_plan", "research-plan.json"),
+                      ("citation_graph", "citation-graph.json"),
+                      ("search_saturation", "search-saturation.json")):
+        if f"{key}_sha256" in manifest:
+            sidecar = resolved_root / name
+            if (manifest.get(key) != name or sidecar.is_symlink() or not sidecar.is_file()
+                    or sha256_file(sidecar) != manifest[f"{key}_sha256"]):
+                raise ValueError(f"research {name} SHA-256 mismatch")
     return manifest
 
 
@@ -138,6 +149,24 @@ def validate_review_audit(root: Path, selection_manifest: Mapping[str, Any]) -> 
     ):
         raise ValueError("research review manifest SHA-256 mismatch")
     return reviewed_path
+
+
+def load_research_selection(root: Path, run: Mapping[str, Any]) -> SelectionStore:
+    destination = root.resolve()
+    path = (destination / str(run.get("selection_manifest") or "")).resolve()
+    if destination not in path.parents:
+        raise ValueError("research run has no safe frozen selection")
+    selection = SelectionStore.load(path)
+    if (
+        selection.manifest.get("phase") != "research-review"
+        or selection.manifest.get("candidate_snapshot_sha256") != run["candidates_sha256"]
+        or selection.manifest.get("spec") != run["brief"]
+        or ("selection_sha256" in run
+            and selection.manifest["selected_sha256"] != run["selection_sha256"])
+    ):
+        raise ValueError("research selection is not bound to this candidate snapshot and brief")
+    validate_review_audit(destination, selection.manifest)
+    return selection
 
 
 def update_run_manifest(root: Path, **changes: Any) -> dict[str, Any]:

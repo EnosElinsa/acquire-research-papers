@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from acquire_research_papers.acquisition.corpus import CorpusAcquisitionWorkflow
+from acquire_research_papers.artifacts import sha256_file
 from acquire_research_papers.mineru import MineruCache
 from acquire_research_papers.research.evidence_workflow import ResearchEvidenceWorkflow
 from acquire_research_papers.research.fulltext import ResearchFullTextWorkflow
@@ -278,3 +279,122 @@ def test_research_evidence_rejects_review_for_pending_full_text(tmp_path: Path) 
 
     with pytest.raises(ValueError, match="pending full text"):
         ResearchEvidenceWorkflow().run(root, decisions)
+
+
+def test_research_evidence_checks_actual_pdf_before_import(tmp_path: Path) -> None:
+    root, row = _parsed_run(tmp_path)
+    decisions = tmp_path / "evidence.jsonl"
+    _write_evidence(decisions, row, "The method jointly optimizes placement and scheduling.")
+    Path(row["pdf"]).write_bytes(b"replaced")
+    with pytest.raises(ValueError, match="PDF no longer matches"):
+        ResearchEvidenceWorkflow().run(root, decisions)
+    assert not (root / "research-evidence.json").exists()
+
+
+@pytest.mark.parametrize("change", ["duplicate", "missing", "unknown", "wrong-paper"])
+def test_research_evidence_requires_exact_fulltext_rows(tmp_path: Path, change: str) -> None:
+    root, row = _parsed_run(tmp_path)
+    decisions = tmp_path / "empty.jsonl"
+    decisions.write_bytes(b"")
+    fulltext = root / "full-text-manifest.jsonl"
+    rows = {"duplicate": [row, row], "missing": [], "unknown": [dict(row, selection_id="other")],
+            "wrong-paper": [dict(row, paper_id="other")]}[change]
+    fulltext.write_text("".join(json.dumps(item) + "\n" for item in rows), encoding="utf-8")
+    run_path = root / "research-run.json"
+    run = json.loads(run_path.read_text(encoding="utf-8"))
+    run["full_text_sha256"] = sha256_file(fulltext)
+    run_path.write_text(json.dumps(run), encoding="utf-8")
+    with pytest.raises(ValueError, match="full-text manifest"):
+        ResearchEvidenceWorkflow().run(root, decisions)
+
+
+@pytest.mark.parametrize("file", ["research-evidence.json", "validated-evidence-reviews.jsonl"])
+def test_evidence_resume_checks_its_audit_chain(tmp_path: Path, file: str) -> None:
+    root, row = _parsed_run(tmp_path)
+    decisions = tmp_path / "evidence.jsonl"
+    _write_evidence(decisions, row, "The method jointly optimizes placement and scheduling.")
+    ResearchEvidenceWorkflow().run(root, decisions)
+    path = root / file
+    path.write_bytes(path.read_bytes() + b" ")
+    decisions.write_bytes(b"")
+    with pytest.raises(ValueError, match="evidence .* SHA-256"):
+        ResearchEvidenceWorkflow().run(root, decisions)
+
+
+def test_evidence_resume_upgrades_legacy_audit_after_reacquisition(tmp_path: Path) -> None:
+    root, row = _parsed_run(tmp_path)
+    decisions = tmp_path / "evidence.jsonl"
+    _write_evidence(decisions, row, "The method jointly optimizes placement and scheduling.")
+    previous = ResearchEvidenceWorkflow().run(root, decisions)
+    for path, field in ((root / "research-run.json", "evidence_sha256"),
+                        (previous.manifest_path, "validated_reviews_sha256")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop(field)
+        path.write_text(json.dumps(data), encoding="utf-8")
+    ResearchFullTextWorkflow(
+        acquisition=CorpusAcquisitionWorkflow(acquirer=delivered_outcome),
+        mineru_cache=MineruCache(tmp_path / "cache", runner=FakeMineru()),
+    ).run(root)
+    decisions.write_bytes(b"")
+    result = ResearchEvidenceWorkflow().run(root, decisions)
+    assert result.reviewed == 1
+    manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest["validated_reviews_sha256"] == sha256_file(result.reviewed_path)
+
+
+@pytest.mark.parametrize("field", ["candidate_snapshot_sha256", "phase", "spec"])
+def test_evidence_rejects_mismatched_selection(tmp_path: Path, field: str) -> None:
+    root, _ = _parsed_run(tmp_path)
+    path = root / "selection" / "selection-manifest.json"
+    selection = json.loads(path.read_text(encoding="utf-8"))
+    if field == "spec":
+        from acquire_research_papers.artifacts import sha256_bytes
+        from acquire_research_papers.research.state import canonical_json
+
+        selection[field]["research_question"] = "Another question"
+        selection["spec_sha256"] = sha256_bytes(canonical_json(selection[field]))
+    else:
+        selection[field] = "other"
+    path.write_text(json.dumps(selection), encoding="utf-8")
+    with pytest.raises(ValueError, match="not bound"):
+        ResearchEvidenceWorkflow().run(root, tmp_path / "unused")
+
+
+def test_failed_report_can_retry_from_last_validated_evidence(tmp_path, monkeypatch):
+    from acquire_research_papers.research.delivery import ResearchDelivery
+
+    root, row = _parsed_run(tmp_path)
+    decisions = tmp_path / "evidence.jsonl"
+    decisions.write_bytes(b"")
+    workflow = ResearchEvidenceWorkflow()
+    previous = workflow.run(root, decisions)
+    _write_evidence(decisions, row, "The method jointly optimizes placement and scheduling.")
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ResearchDelivery, "write", fail)
+        with pytest.raises(OSError, match="disk full"):
+            workflow.run(root, decisions)
+    assert previous.reviewed_path.read_bytes() == b""
+    assert workflow.run(root, decisions).status == "complete"
+
+
+@pytest.mark.parametrize("changed", ["validated-evidence-reviews.jsonl", "reviewed-research.jsonl"])
+def test_run_status_tracks_evidence_completion_and_changed_audits(tmp_path, changed):
+    from acquire_research_papers.legacy_runs import status
+
+    root, row = _parsed_run(tmp_path)
+    decisions = tmp_path / "evidence.jsonl"
+    _write_evidence(decisions, row, "The method jointly optimizes placement and scheduling.")
+    ResearchEvidenceWorkflow().run(root, decisions)
+    complete = status(root)
+    assert complete["steps"]["research"]["status"] == "complete"
+    assert complete["steps"]["evidence"]["status"] == "complete"
+    assert complete["next_actions"] == []
+    (root / changed).write_bytes(b"")
+    stale = status(root)
+    assert stale["steps"]["research"]["status"] == "stale"
+    assert stale["steps"]["evidence"]["status"] == "stale"
+    assert stale["next_actions"][0]["action"] == "inspect"

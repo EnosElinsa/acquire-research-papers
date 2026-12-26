@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import _thread
 import json
+import math
 import os
 import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -44,18 +45,25 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _status_action(root: Path, wait: int) -> dict[str, str]:
+    return {"action": "job status", "command": f'arp job status --job "{root}" --wait {wait}'}
+
+
 def _write_json(path: Path, value: dict[str, Any]) -> None:
     atomic_write_bytes(
         path, (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
     )
 
 
-def _read_json(path: Path) -> dict[str, Any] | None:
+def _read_exit(root: Path) -> dict[str, Any] | None:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads((root / EXIT_FILE).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None
-    return value if isinstance(value, dict) else None
+    if (not isinstance(value, dict) or type(value.get("exit_code")) is not int
+            or not isinstance(value.get("stop_requested", False), bool)):
+        return None
+    return value
 
 
 def strip_background_option(argv: Sequence[str]) -> list[str]:
@@ -107,21 +115,41 @@ def start(
     root.mkdir(parents=True, exist_ok=True)
     child = [executable, "-m", "acquire_research_papers", "job", "run", "--job", str(root),
              "--", *argv]
-    with (root / OUTPUT_FILE).open("wb") as stdout, (root / PROGRESS_FILE).open("wb") as stderr:
-        process = _spawn(popen, child, stdout, stderr)
     started_at = _now()
+    # The emptiness check alone can race a simultaneous start. Claim both logs exclusively
+    # and leave an empty directory on spawn failure so that the same command can be retried.
+    created: list[Path] = []
+    try:
+        with (root / OUTPUT_FILE).open("xb") as stdout:
+            created.append(root / OUTPUT_FILE)
+            with (root / PROGRESS_FILE).open("xb") as stderr:
+                created.append(root / PROGRESS_FILE)
+                process = _spawn(popen, child, stdout, stderr)
+    except OSError:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        raise
+    # Long-lived API callers need the child reaped after it exits. A daemon
+    # waiter lets the short-lived CLI return immediately, leaving the job detached.
+    if isinstance(process, subprocess.Popen):
+        threading.Thread(target=process.wait, name="arp-job-wait", daemon=True).start()
     _write_json(root / JOB_FILE, {"schema_version": 1, "command": list(argv),
-                                  "pid": process.pid, "started_at": started_at})
+                                  "command_name": command, "pid": process.pid,
+                                  "started_at": started_at})
+    result: dict[str, Any] = {
+        "status": "started", "job": str(root), "pid": process.pid, "command": command,
+        "next_actions": [_status_action(root, 60)],
+    }
     if index is not None:
         # Only the job's location is indexed; job list reads everything else from the job.
-        index.parent.mkdir(parents=True, exist_ok=True)
-        with index.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"job": str(root), "started_at": started_at}) + "\n")
-    return {
-        "status": "started", "job": str(root), "pid": process.pid, "command": command,
-        "next_actions": [{"action": "job status",
-                          "command": f"arp job status --job {root} --wait 60"}],
-    }
+        try:
+            index.parent.mkdir(parents=True, exist_ok=True)
+            with index.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"job": str(root), "started_at": started_at}) + "\n")
+        except OSError:
+            # The child already runs. Reporting failure would invite a second launch.
+            result.update(indexed=False, message="job list unavailable; follow this job by path")
+    return result
 
 
 def run(job_dir: Path, argv: Sequence[str], *, runner: Callable[[list[str]], int]) -> int:
@@ -159,7 +187,13 @@ def run(job_dir: Path, argv: Sequence[str], *, runner: Callable[[list[str]], int
     return code
 
 
+def _valid_pid(pid: Any) -> bool:
+    return type(pid) is int and 0 < pid <= (0xFFFFFFFF if sys.platform == "win32" else 0x7FFFFFFF)
+
+
 def pid_alive(pid: int) -> bool:
+    if not _valid_pid(pid):
+        return False
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -215,18 +249,41 @@ def _job(root: Path, *, attempts: int = 15, sleeper: Callable[[float], None] = t
             failure = type(exc).__name__
             if attempt + 1 < attempts:
                 sleeper(0.2)
-    if job is None or job.get("schema_version") != 1 or not isinstance(job.get("pid"), int):
+    if (job is None or job.get("schema_version") != 1 or not _valid_pid(job.get("pid"))
+            or not isinstance(job.get("command"), list) or not job["command"]
+            or not all(isinstance(arg, str) for arg in job["command"])):
         reason = f"; job.json {failure}" if failure else ""
         raise ValueError(f"not a background job directory: {root}{reason}")
     return job
 
 
-def _last_result(root: Path) -> dict[str, Any] | None:
+def _tail(path: Path) -> Iterator[str]:
+    """Read nonempty LF/CRLF records backwards, preserving Unicode inside JSON strings."""
     try:
-        lines = (root / OUTPUT_FILE).read_text(encoding="utf-8", errors="replace").splitlines()
+        with path.open("rb") as handle:
+            offset = handle.seek(0, os.SEEK_END)
+            fragments: list[bytes] = []
+            while offset:
+                size = min(offset, 65536)
+                offset -= size
+                handle.seek(offset)
+                chunks = handle.read(size).split(b"\n")
+                for chunk in reversed(chunks[1:]):
+                    fragments.append(chunk)
+                    line = b"".join(reversed(fragments)).decode("utf-8", "replace").rstrip("\r")
+                    fragments.clear()
+                    if line.strip():
+                        yield line
+                fragments.append(chunks[0])
+            first = b"".join(reversed(fragments)).decode("utf-8", "replace").rstrip("\r")
+            if first.strip():
+                yield first
     except OSError:
-        return None
-    for line in reversed(lines):
+        return
+
+
+def _last_result(root: Path) -> dict[str, Any] | None:
+    for line in _tail(root / OUTPUT_FILE):
         try:
             value = json.loads(line)
         except json.JSONDecodeError:
@@ -237,21 +294,21 @@ def _last_result(root: Path) -> dict[str, Any] | None:
 
 
 def _progress(root: Path) -> list[str]:
-    try:
-        lines = (root / PROGRESS_FILE).read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    return [line for line in lines if line.strip()][-PROGRESS_LINES:]
+    lines = []
+    for line in _tail(root / PROGRESS_FILE):
+        lines.append(line)
+        if len(lines) == PROGRESS_LINES:
+            break
+    return lines[::-1]
 
 
 def _report(root: Path, job: dict[str, Any], alive: Callable[[int], bool]) -> dict[str, Any]:
-    base = {"job": str(root), "command": (job.get("command") or [""])[0], "pid": job["pid"],
-            "started_at": job.get("started_at"), "progress": _progress(root)}
-    ended = _read_json(root / EXIT_FILE)
+    base = {"job": str(root), "command": job.get("command_name", job["command"][0]),
+            "pid": job["pid"], "started_at": job.get("started_at")}
+    ended = _read_exit(root)
     if ended is None and alive(job["pid"]):
-        return {**base, "status": "running", "next_actions": [
-            {"action": "job status", "command": f"arp job status --job {root} --wait 60"}]}
-    ended = ended or _read_json(root / EXIT_FILE)
+        return {**base, "status": "running", "next_actions": [_status_action(root, 60)]}
+    ended = ended or _read_exit(root)
     stop_requested = (root / STOP_FILE).exists()
     if ended is None:
         # The process is gone without recording an end: killed, or the machine restarted.
@@ -293,6 +350,8 @@ def status(
     monotonic: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Report a job; with ``wait_seconds``, wait up to that long for it to end."""
+    if not math.isfinite(wait_seconds):
+        raise ValueError("--wait must be finite")
     root = job_dir.resolve()
     job = _job(root)
     deadline = monotonic() + max(0.0, wait_seconds)
@@ -300,29 +359,25 @@ def status(
         report = _report(root, job, alive)
         remaining = deadline - monotonic()
         if report["status"] != "running" or remaining <= 0:
-            return report
+            return {**report, "progress": _progress(root)}
         sleeper(min(1.0, remaining))
 
 
 def list_jobs(index: Path, *, alive: Callable[[int], bool] = pid_alive) -> dict[str, Any]:
     """Every indexed job that still has its directory, newest first."""
-    try:
-        lines = index.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        lines = []
     seen: set[str] = set()
     jobs: list[dict[str, Any]] = []
-    for line in reversed(lines):
+    for line in _tail(index):
         try:
-            location = str(json.loads(line)["job"])
+            location = json.loads(line)["job"]
         except (json.JSONDecodeError, KeyError, TypeError):
             continue
-        if location in seen:
+        if not isinstance(location, str) or not location or location in seen:
             continue
         seen.add(location)
         root = Path(location)
         try:
-            report = _report(root, _job(root), alive)
+            report = _report(root, _job(root, attempts=1), alive)
         except ValueError:
             continue  # removed or not a job directory any more
         result = report.get("result") or {}
@@ -347,7 +402,10 @@ def stop(
         return status(root, alive=alive)
     (root / STOP_FILE).write_text(_now(), encoding="utf-8")
     if force:
-        kill(job["pid"])
+        try:
+            kill(job["pid"])
+        except ProcessLookupError:
+            # It finished between the liveness check and the termination request.
+            return status(root, alive=alive)
     return {"status": "killed" if force else "stop_requested", "job": str(root),
-            "next_actions": [{"action": "job status",
-                              "command": f"arp job status --job {root} --wait 30"}]}
+            "next_actions": [_status_action(root, 30)]}

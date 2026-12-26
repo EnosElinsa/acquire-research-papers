@@ -461,3 +461,278 @@ def test_multiple_pdf_dois_require_identity_review_before_organize(tmp_path):
     pdf(tmp_path/'paper.pdf', 'DOI 10.1234/test and DOI 10.1234/other')
     assert scan_library(tmp_path)['items'][0]['status'] == 'ambiguous'
     assert not organize_library(tmp_path, output=tmp_path/'plan.json')['actions']
+
+
+def test_interrupted_move_never_discards_later_source_edits(tmp_path):
+    import shutil
+    from acquire_research_papers.library import apply_plan, organize_library
+    from acquire_research_papers.library.metadata import write_json
+
+    root, path = tmp_path / "library", tmp_path / "plan.json"
+    pair(root)
+    plan = organize_library(root, output=path)
+    backup = root / ".arp-backups" / plan["sha256"][:16]
+    backup.mkdir(parents=True)
+    action = plan["actions"][0]
+    source = Path(action["source"])
+    shutil.copyfile(source, backup / "0.source")
+    shutil.copyfile(source, action["target"])
+    write_json(backup / "journal.json", {"plan": plan["sha256"], "items": {"0": {"status": "prepared"}}})
+    source.write_bytes(b"editor saved a newer draft")
+
+    assert apply_plan(path)["status"] == "failed"
+    assert source.read_bytes() == b"editor saved a newer draft"
+    assert Path(plan["actions"][1]["source"]).is_file()
+
+
+def test_reapplying_import_reports_missing_output(tmp_path):
+    from acquire_research_papers.library import apply_plan, import_library
+
+    root, path = tmp_path / "library", tmp_path / "plan.json"
+    pair(root)
+    plan = import_library(root, tmp_path / "destination", output=path)
+    assert apply_plan(path)["status"] == "applied"
+    Path(plan["actions"][0]["target"]).unlink()
+    assert apply_plan(path)["status"] == "failed"
+
+
+@pytest.mark.parametrize("damage", ["target", "backup"])
+def test_rollback_preflights_the_complete_pair_before_removing_anything(tmp_path, damage):
+    from acquire_research_papers.library import apply_plan, organize_library
+
+    root, path = tmp_path / "library", tmp_path / "plan.json"
+    pair(root)
+    plan = organize_library(root, output=path)
+    result = apply_plan(path)
+    pdf_target, bib_target = [Path(row["target"]) for row in plan["actions"]]
+    (pdf_target if damage == "target" else Path(result["backup"]) / "0.source").write_bytes(b"changed")
+    assert apply_plan(path, rollback=True)["status"] == "failed"
+    assert pdf_target.exists() and bib_target.exists()
+    assert not (root / "paper.bib").exists()
+
+
+def test_organize_canonical_bundle_has_no_redundant_provenance_move(tmp_path):
+    from acquire_research_papers.library import apply_plan, organize_library
+    from acquire_research_papers.library.metadata import digest
+
+    root = tmp_path / "library"
+    pair(root)
+    (root / "provenance.json").write_text(json.dumps({
+        "metadata": {"doi": "10.1234/test"}, "pdf_sha256": digest(root / "paper.pdf"),
+        "bibtex_sha256": digest(root / "paper.bib")}))
+    organize_library(root, output=tmp_path / "first.json")
+    assert apply_plan(tmp_path / "first.json")["status"] == "applied"
+    assert organize_library(root, output=tmp_path / "second.json")["actions"] == []
+
+
+def test_long_unicode_names_leave_space_for_provenance_and_collision_suffix():
+    from acquire_research_papers.library.plans import _destination_stem
+
+    reserved = set()
+    fields = {"title": "\u4e2d\u6587" * 250}
+    first = _destination_stem(fields, Path("library"), reserved, "one")
+    second = _destination_stem(fields, Path("library"), reserved, "two")
+    assert first != second
+    for stem in (first, second):
+        assert len((stem + ".provenance.json").encode()) <= 255
+
+
+def test_publication_recognizes_bib_page_dashes_issue_and_article_number():
+    from acquire_research_papers.library.metadata import compare_publication
+
+    official = {"volume": "3", "issue_date": "2025-04", "pages": "10-20"}
+    assert compare_publication({**official, "pages": "10--20"}, official) == ("current", [])
+    article = {"volume": "3", "issue_date": "2025-04", "article_number": "1234"}
+    assert compare_publication(article, article) == ("current", [])
+    assert compare_publication({**article, "article_number": "1235"}, article)[0] == "outdated"
+
+
+def test_audit_reads_each_provenance_record_once_and_preserves_parenthesized_dois(tmp_path, monkeypatch):
+    from acquire_research_papers.library import audit
+    from acquire_research_papers.library.metadata import digest
+
+    for index in range(5):
+        doi = f"10.1234/article({index})"
+        pair(tmp_path, str(index), doi)
+        (tmp_path / f"{index}.provenance.json").write_text(json.dumps({
+            "metadata": {"doi": doi}, "pdf_sha256": digest(tmp_path / f"{index}.pdf"),
+            "bibtex_sha256": digest(tmp_path / f"{index}.bib")}))
+    calls = []
+    read = audit.read_json
+
+    def count(path):
+        calls.append(path)
+        return read(path)
+
+    monkeypatch.setattr(audit, "read_json", count)
+    report = audit.scan_library(tmp_path)
+    assert len(calls) == 5
+    assert report["summary"]["pairs"] == 5
+
+
+def test_update_will_not_replace_an_unrelated_sidecar(tmp_path):
+    from types import SimpleNamespace
+    from acquire_research_papers.library import update_library
+
+    root = tmp_path / "library"
+    pair(root)
+    (root / "paper.pdf").unlink()
+    unrelated = root / "paper.provenance.json"
+    unrelated.write_text('{"note": "belongs to another pair"}')
+
+    class App:
+        def fetch(self, doi, output):
+            pair(output)
+            return SimpleNamespace(pdf=output / "paper.pdf", bibtex=output / "paper.bib")
+
+    result = update_library(root, output=tmp_path / "updates", application=App(), metadata={})
+    assert result["status"] == "manual_required"
+    assert not json.loads(Path(result["plan"]).read_text())["actions"]
+    assert Path(result["manual_queue"]).exists()
+
+
+def test_update_refuses_library_changes_during_fetch(tmp_path):
+    from types import SimpleNamespace
+    from acquire_research_papers.library import update_library
+
+    root = tmp_path / "library"
+    pair(root)
+    (root / "paper.pdf").unlink()
+
+    class App:
+        def fetch(self, doi, output):
+            pair(output)
+            (root / "paper.bib").write_bytes(b"newer local edits")
+            return SimpleNamespace(pdf=output / "paper.pdf", bibtex=output / "paper.bib")
+
+    result = update_library(root, output=tmp_path / "updates", application=App(), metadata={})
+    assert result["status"] == "manual_required"
+    assert result["items"][0]["reason"] == "library_changed_since_audit"
+    assert not json.loads(Path(result["plan"]).read_text())["actions"]
+
+
+def test_update_apply_refuses_missing_replacement_before_touching_other_files(tmp_path):
+    from types import SimpleNamespace
+    from acquire_research_papers.library import apply_plan, update_library
+
+    root = tmp_path / "library"
+    pair(root)
+    old_pdf = (root / "paper.pdf").read_bytes()
+
+    class App:
+        def fetch(self, doi, output):
+            pair(output, raw=b"@article{k,title={Work},year={2025},volume={2},pages={1--2},doi={10.1234/test}}")
+            pdf(output / "paper.pdf", "New publisher PDF DOI 10.1234/test")
+            return SimpleNamespace(pdf=output / "paper.pdf", bibtex=output / "paper.bib")
+
+    result = update_library(root, output=tmp_path / "updates", application=App(),
+                            metadata={"10.1234/test": {"issue_date": "2025", "volume": "2",
+                                                       "pages": "1-2"}})
+    (root / "paper.bib").unlink()
+    outcome = apply_plan(result["plan"])
+    assert outcome["status"] == "failed"
+    assert "rollback" not in outcome
+    assert (root / "paper.pdf").read_bytes() == old_pdf
+
+
+def test_import_preserves_same_file_aliases_and_preexisting_provenance(tmp_path):
+    import os
+    from acquire_research_papers.library import apply_plan, import_library
+
+    incoming, root = tmp_path / "incoming", tmp_path / "library"
+    pair(incoming)
+    root.mkdir()
+    plan_path = tmp_path / "plan.json"
+    plan = import_library(incoming, root, output=plan_path)
+    action = plan["actions"][0]
+    target = Path(action["target"])
+    os.link(action["source"], target)
+    assert apply_plan(plan_path)["status"] == "failed"
+    assert target.exists() and Path(action["source"]).exists()
+    target.unlink()
+    target.with_suffix(".provenance.json").write_text("{}")
+    updated = import_library(incoming, root, output=plan_path)
+    assert updated["actions"][0]["target"] != str(target)
+
+
+def test_rollback_after_chapter_source_archive_is_removed(tmp_path):
+    from acquire_research_papers.library import apply_plan, import_library
+
+    root, path = tmp_path / "incoming", tmp_path / "plan.json"
+    pair(root)
+    chapter = {"source": "paper.pdf", "start_page": 1, "end_page": 1,
+               "doi": "10.1234/chapter", "title": "A Chapter", "year": "2025",
+               "bib": "@incollection{k,title={A Chapter},year={2025},doi={10.1234/chapter}}"}
+    plan = import_library(root, tmp_path / "library", output=path, chapters=[chapter])
+    assert apply_plan(path)["status"] == "applied"
+    (root / "paper.pdf").rename(root / "moved-book.pdf")
+    assert apply_plan(path, rollback=True)["status"] == "rolled_back"
+    assert not any(Path(action["target"]).exists() for action in plan["actions"])
+
+
+def test_watch_needs_consecutive_matching_observations(tmp_path, monkeypatch):
+    from acquire_research_papers.library import update
+
+    root, incoming = tmp_path / "library", tmp_path / "incoming"
+    pair(root)
+    (root / "paper.pdf").unlink()
+    pair(incoming)
+    snapshot = update.scan_library(incoming)
+    polls = iter([{"items": []}, snapshot, {"items": []}, snapshot])
+    monkeypatch.setattr(update, "scan_library", lambda _: next(polls))
+    now = [0.0]
+    monkeypatch.setattr(update.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(update.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    result = update.update_library(root, output=tmp_path / "updates", metadata={},
+                                   watch=incoming, timeout=2, poll_interval=1)
+    assert result["status"] == "manual_required"
+
+
+def test_bibtex_journal_number_and_article_number_are_distinct(tmp_path):
+    from acquire_research_papers.library import audit_library
+
+    pair(tmp_path, raw=b"@article{k,title={Work},year={2025},volume={2},number={4},"
+                       b"articleno={17},issue_date={2025},doi={10.1234/test}}")
+    official = {"volume": "2", "issue": "4", "article_number": "17", "issue_date": "2025"}
+    report = audit_library(tmp_path, metadata={"10.1234/test": official})
+    assert report["items"][0]["citation_status"] == "current"
+    official["issue"] = "5"
+    report = audit_library(tmp_path, metadata={"10.1234/test": official})
+    assert report["items"][0]["changes"] == [{"field": "issue", "local": "4", "official": "5"}]
+
+
+def test_library_publish_without_hardlinks_does_not_overwrite(tmp_path, monkeypatch):
+    import errno
+    from acquire_research_papers.library import plans
+
+    def no_links(*_args):
+        raise OSError(errno.ENOTSUP, "no hard links")
+
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.write_bytes(b"verified")
+    monkeypatch.setattr(plans.os, "link", no_links)
+    plans._atomic_copy(source, target, plans.digest(source))
+    assert target.read_bytes() == b"verified"
+    target.write_bytes(b"concurrent edit")
+    with pytest.raises(FileExistsError):
+        plans._atomic_copy(source, target, plans.digest(source))
+    assert target.read_bytes() == b"concurrent edit"
+    assert not list(tmp_path.glob(".arp-*.tmp"))
+
+
+def test_interrupted_exclusive_backup_can_be_retried(tmp_path, monkeypatch):
+    from acquire_research_papers.library import plans
+
+    def interrupt(incoming, outgoing):
+        outgoing.write(incoming.read(1))
+        raise OSError("disk full")
+
+    source, target = tmp_path / "source", tmp_path / "backup"
+    source.write_bytes(b"original")
+    with monkeypatch.context() as patch:
+        patch.setattr(plans.shutil, "copyfileobj", interrupt)
+        with pytest.raises(OSError, match="disk full"):
+            plans._copy_exclusive(source, target)
+    assert not target.exists()
+    plans._copy_exclusive(source, target)
+    assert target.read_bytes() == b"original"

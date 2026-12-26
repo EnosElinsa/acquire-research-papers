@@ -142,3 +142,19 @@ def test_corpus_spec_accepts_crossref_collection_dois(tmp_path: Path) -> None:
         "10.1145/123",
         "10.1145/456",
     ]
+
+
+@pytest.mark.parametrize("claims", [
+    '["one", {"id": "claim-1", "text": "another"}]',
+    '[{"id": "x", "text": "one"}, {"id": " x ", "text": "two"}]',
+    '[{"id": " ", "text": "one"}]',
+    '["  "]',
+])
+def test_research_brief_requires_unique_nonempty_claims(tmp_path, claims):
+    brief = tmp_path / "research.json"
+    brief.write_text(
+        '{"schema_version":1, "mode":"research", "question_type":"gap-analysis", '
+        '"research_question":"Which gap?", "claims":' + claims + "}", encoding="utf-8-sig"
+    )
+    with pytest.raises(SpecValidationError, match="claims"):
+        load_research_brief(brief)

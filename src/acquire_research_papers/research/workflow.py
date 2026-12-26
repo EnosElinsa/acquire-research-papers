@@ -17,6 +17,7 @@ from acquire_research_papers.discovery.venue_presets import find_preset
 from acquire_research_papers.mineru import MineruCache, MineruResult
 from acquire_research_papers.research.delivery import ResearchDelivery, ResearchDeliveryResult
 from acquire_research_papers.research.evidence import EvidenceRecord
+from acquire_research_papers.research.followup import PriorDiscovery, request_id
 from acquire_research_papers.research.planner import ResearchPlan, ResearchPlanner
 from acquire_research_papers.research.saturation import StepYield, assess
 
@@ -113,6 +114,7 @@ class ResearchWorkflowResult:
     delivery: ResearchDeliveryResult
     saturation_signals: tuple[str, ...] = ()
     next_actions: tuple[dict[str, str], ...] = ()
+    follow_up: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,8 @@ class ResearchDiscovery(Sequence[CandidateMetadata]):
     )
     # Search saturation record (see research.saturation); empty for custom discoverers.
     saturation: dict[str, Any] = field(default_factory=dict)
+    completed_requests: tuple[str, ...] = ()
+    follow_up: dict[str, Any] | None = None
 
     def __iter__(self) -> Iterator[CandidateMetadata]:
         return iter(self.candidates)
@@ -196,6 +200,13 @@ class ResearchDiscoverer:
             return expander.provider_id
         owner = getattr(expander, "__self__", None)
         return str(getattr(owner, "graph_provider_id", "graph-provider"))
+
+    @classmethod
+    def _service(cls, function, index: int) -> str:
+        provider = cls._provider(function)
+        if provider != "graph-provider":
+            return provider
+        return f"{getattr(function, '__qualname__', type(function).__name__)}:{index}"
 
     @staticmethod
     def _in_scope(
@@ -249,6 +260,7 @@ class ResearchDiscoverer:
         *,
         analysis: Mapping[str, object] | None = None,
         scope: Mapping[str, object] | None = None,
+        prior: PriorDiscovery | None = None,
     ) -> ResearchDiscovery:
         settings: Mapping[str, Any] = analysis or {}
         research_scope = scope or {}
@@ -258,6 +270,28 @@ class ResearchDiscoverer:
         maximum = int(settings.get("max_candidates", self.maximum))
         discovered: dict[str, CandidateMetadata] = {}
         query_passes: dict[str, list[str]] = {}
+        query_routes: dict[str, list[str]] = {}
+        graph_paths: dict[str, list[dict[str, str]]] = {}
+        edges: dict[CitationEdge, None] = {}
+        completed: set[str] = set()
+        reused = 0
+        attempts = 0
+        if prior:
+            for candidate in prior.candidates:
+                if not self._in_scope(candidate, research_scope):
+                    continue
+                key = candidate_identity(candidate)
+                discovered[key] = candidate
+                provenance = candidate.provenance
+                if provenance.get("query_passes"):
+                    query_passes[key] = list(provenance["query_passes"])
+                    query_routes[key] = list(provenance.get("query_routes", query_passes[key]))
+                for path in provenance.get("graph_paths", ()):
+                    graph_paths.setdefault(key, []).append(path)
+                    edge = CitationEdge(path["seed"], self._paper_id(candidate),
+                                        path["direction"], path["provider"], path["seed"])
+                    edges[edge] = None
+        inherited = set(discovered)
         diagnostics: list[GraphDiagnostic] = []
         pass_yields: list[StepYield] = []
         search_scope = scope_request(research_scope, rows_per_query)
@@ -272,19 +306,31 @@ class ResearchDiscoverer:
                 return (), exc
 
         for query in plan.queries:
-            seen_before = set(discovered)
+            pending = []
+            for index, searcher in enumerate(self.searchers):
+                token = request_id("query", self._service(searcher, index), research_scope,
+                                   query.query, rows_per_query)
+                if prior and token in prior.completed:
+                    reused += 1
+                    completed.add(token)
+                else:
+                    pending.append((token, searcher))
+            if not pending:
+                continue
+            attempts += len(pending)
             returned: set[str] = set()
+            previous_count = len(discovered)
             failed = 0
-            if len(self.searchers) > 1:
+            if len(pending) > 1:
                 # Each searcher is a different service: ask them at the same time and merge
                 # the answers in searcher order, so the result does not depend on timing.
-                with ThreadPoolExecutor(max_workers=len(self.searchers),
+                with ThreadPoolExecutor(max_workers=len(pending),
                                         thread_name_prefix="arp-research-search") as pool:
-                    outcomes = list(pool.map(lambda item: search(item, query.query),
-                                             self.searchers))
+                    outcomes = list(pool.map(lambda item: search(item[1], query.query), pending))
             else:
-                outcomes = [search(searcher, query.query) for searcher in self.searchers]
-            for searcher, (searched, error) in zip(self.searchers, outcomes, strict=True):
+                outcomes = [search(pending[0][1], query.query)]
+            route = request_id("route", query.query)
+            for (token, searcher), (searched, error) in zip(pending, outcomes, strict=True):
                 if error is not None:
                     failed += 1
                     diagnostics.append(
@@ -296,6 +342,7 @@ class ResearchDiscoverer:
                         )
                     )
                     continue
+                completed.add(token)
                 for candidate in searched:
                     if not self._in_scope(candidate, research_scope):
                         continue
@@ -305,7 +352,9 @@ class ResearchDiscoverer:
                     passes = query_passes.setdefault(key, [])
                     if query.kind not in passes:
                         passes.append(query.kind)
-            pass_yields.append(StepYield(query.kind, len(returned), len(returned - seen_before),
+                    if route not in query_routes.setdefault(key, []):
+                        query_routes[key].append(route)
+            pass_yields.append(StepYield(query.kind, len(returned), len(discovered) - previous_count,
                                          failed))
         initially_ranked = sorted(
             discovered.items(),
@@ -326,11 +375,17 @@ class ResearchDiscoverer:
         else:
             inferred_requests = tuple(
                 (self._paper_id(candidate), ("references", "citations", "related"))
-                for _, candidate in initially_ranked
+                for key, candidate in initially_ranked
+                # A graph-only neighbor was never a ranked keyword hit. Replaying a
+                # run must not promote these neighbors into a new hop on every call.
                 if self._paper_id(candidate)
+                and (key in query_passes or not candidate.provenance.get("graph_paths"))
             )
             requested_seeds = tuple(seed for seed, _ in inferred_requests)
             graph_requests = inferred_requests[:graph_seed_limit]
+        graph_unavailable = bool(graph_requests) and not self.graph_expanders
+        if graph_unavailable:
+            graph_requests = ()
         expanded_seeds = tuple(seed for seed, _ in graph_requests)
         graph_bounds = GraphBounds(
             seed_limit=graph_seed_limit,
@@ -339,15 +394,22 @@ class ResearchDiscoverer:
             expanded_seeds=expanded_seeds,
             skipped_seeds=requested_seeds[len(expanded_seeds) :],
         )
-        graph_paths: dict[str, list[dict[str, str]]] = {}
-        edges: list[CitationEdge] = []
         frontier_yields: list[StepYield] = []
         for seed, directions in graph_requests:
             for direction in directions:
-                seen_before = set(discovered)
+                previous_count = len(discovered)
                 returned = set()
                 failed = 0
-                for expander in self.graph_expanders:
+                attempted = False
+                for index, expander in enumerate(self.graph_expanders):
+                    token = request_id("graph", self._service(expander, index), research_scope,
+                                       seed, direction, graph_limit)
+                    if prior and token in prior.completed:
+                        reused += 1
+                        completed.add(token)
+                        continue
+                    attempted = True
+                    attempts += 1
                     try:
                         expanded = tuple(expander(seed, direction, graph_limit))
                     except Exception as exc:
@@ -361,6 +423,7 @@ class ResearchDiscoverer:
                             )
                         )
                         continue
+                    completed.add(token)
                     for candidate in expanded:
                         if not self._in_scope(candidate, research_scope):
                             continue
@@ -382,10 +445,10 @@ class ResearchDiscoverer:
                             provider=provider,
                             seed=seed,
                         )
-                        if edge not in edges:
-                            edges.append(edge)
-                frontier_yields.append(StepYield(f"{seed} {direction}", len(returned),
-                                                 len(returned - seen_before), failed))
+                        edges[edge] = None
+                if attempted:
+                    frontier_yields.append(StepYield(f"{seed} {direction}", len(returned),
+                                                     len(discovered) - previous_count, failed))
         truncated = len(discovered) > maximum
         ranked = sorted(
             discovered.items(),
@@ -402,7 +465,7 @@ class ResearchDiscoverer:
                 provenance={
                     **candidate.provenance,
                     **(
-                        {"query_passes": query_passes[key]}
+                        {"query_passes": query_passes[key], "query_routes": query_routes[key]}
                         if key in query_passes
                         else {}
                     ),
@@ -421,25 +484,36 @@ class ResearchDiscoverer:
             passes=pass_yields,
             frontier=frontier_yields,
             candidates=candidates,
-            routes={key: len(query_passes.get(key, ())) + len(graph_paths.get(key, ()))
+            routes={key: len(query_routes.get(key, ())) + len(graph_paths.get(key, ()))
                     for key in discovered},
             skipped_seeds=graph_bounds.skipped_seeds,
             maximum=maximum,
             truncated=truncated,
+            previous=prior.saturation if prior else None,
+            graph_unavailable=graph_unavailable,
             scope_years=[int(year) for year in scope_years]
             if isinstance(scope_years, (list, tuple)) else (),
         )
+        follow_up = None
+        if prior:
+            follow_up = {
+                "parent_brief_sha256": prior.brief_hash,
+                "parent_candidates_sha256": prior.candidates_hash,
+                "parent_candidates": len(prior.candidates),
+                "outside_scope": len(prior.candidates) - len(inherited),
+                "retained_candidates": len(included & inherited),
+                "added_candidates": len(included - inherited),
+                "dropped_by_limit": len(inherited - included),
+                "reused_requests": reused,
+                "attempted_requests": attempts,
+            }
+            saturation["follow_up"] = follow_up
+        targets = {self._paper_id(candidate) for candidate in candidates}
         return ResearchDiscovery(
             candidates=candidates,
-            edges=tuple(
-                edge
-                for edge in edges
-                if any(
-                    self._paper_id(candidate) == edge.target_id
-                    and candidate_identity(candidate) in included
-                    for candidate in candidates
-                )
-            ),
+            edges=tuple(edge for edge in edges if edge.target_id in targets),
+            completed_requests=() if truncated or not candidates else tuple(sorted(completed)),
+            follow_up=follow_up,
             diagnostics=tuple(diagnostics),
             graph_bounds=graph_bounds,
             saturation=saturation,
@@ -463,15 +537,21 @@ class ResearchWorkflow:
             raise RuntimeError("temporary MinerU analysis cache is not configured")
         return self.mineru_cache.parse(pdf)
 
-    def run(self, brief: dict, output: Path) -> ResearchWorkflowResult:
+    def run(self, brief: dict, output: Path, *, extend: Path | None = None) -> ResearchWorkflowResult:
+        if (output / "research-run.json").exists():
+            raise ValueError("output already contains an immutable research run; use a new directory")
+        prior = PriorDiscovery.load(extend, brief) if extend is not None else None
         plan = ResearchPlanner().build(brief)
         if isinstance(self.discoverer, ResearchDiscoverer):
             discovered = self.discoverer(
                 plan,
                 analysis=brief.get("analysis") or {},
                 scope=brief.get("scope") or {},
+                prior=prior,
             )
         else:
+            if prior:
+                raise ValueError("follow-up discovery requires a ResearchDiscoverer")
             discovered = self.discoverer(plan)
         candidates = list(discovered)
         evidence = list(self.evidence_provider(candidates)) if self.evidence_provider else []
@@ -485,6 +565,8 @@ class ResearchWorkflow:
             graph_edges=list(getattr(discovered, "edges", ())),
             graph_diagnostics=list(getattr(discovered, "diagnostics", ())),
             graph_bounds=getattr(discovered, "graph_bounds", None),
+            completed_requests=getattr(discovered, "completed_requests", ()),
+            follow_up=getattr(discovered, "follow_up", None),
             saturation=getattr(discovered, "saturation", None) or None,
         )
         saturation = getattr(discovered, "saturation", None) or {}
@@ -494,4 +576,5 @@ class ResearchWorkflow:
             delivery=delivery,
             saturation_signals=tuple(saturation.get("signals", ())),
             next_actions=tuple(saturation.get("next_actions", ())),
+            follow_up=getattr(discovered, "follow_up", None),
         )

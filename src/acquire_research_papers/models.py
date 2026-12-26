@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 
 class PaperStatus(str, Enum):
@@ -34,6 +34,7 @@ class ErrorCode(str, Enum):
     NETWORK_TRANSIENT = "network_transient"
 
 
+DOI_HOSTS = frozenset({"doi.org", "dx.doi.org", "www.doi.org"})
 _DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
 
 
@@ -49,6 +50,21 @@ def normalize_doi(value: str | None) -> str | None:
         return None
     normalized = _DOI_PREFIX.sub("", value.strip()).strip().lower()
     return normalized or None
+
+
+def doi_reference(value: str) -> str | None:
+    """Extract a DOI from a user reference, decoding resolver URL paths once."""
+    candidate = value.strip()
+    if candidate.lower().startswith(("https://", "http://")):
+        try:
+            parsed = urlsplit(candidate)
+            if (parsed.hostname or "").casefold().rstrip(".") not in DOI_HOSTS:
+                return None
+            candidate = unquote(parsed.path.lstrip("/"), errors="strict")
+        except ValueError:
+            return None
+    doi = normalize_doi(candidate)
+    return doi if doi and re.fullmatch(r"10\.\d{4,9}/\S+", doi) else None
 
 
 @dataclass(frozen=True)

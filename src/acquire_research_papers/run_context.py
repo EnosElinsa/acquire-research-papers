@@ -59,7 +59,7 @@ def lock_state(root: Path, *, alive: Callable[[int], bool] | None = None) -> dic
     from acquire_research_papers.jobs import pid_alive
     is_alive = alive or pid_alive
     pid = _lock_owner(path)
-    if pid is not None and pid != os.getpid() and is_alive(pid):
+    if pid is not None and is_alive(pid):
         return {"state": "held", "pid": pid}
     state: dict[str, Any] = {"state": "free"}
     if pid is not None:
@@ -81,11 +81,36 @@ def artifact_reference(path: Path, *, step: str = "", kind: str = "file") -> dic
     return result
 
 
-def _unchanged(references: Sequence[Mapping]) -> bool:
+def _unchanged(references: Sequence[Mapping], hashes: dict[Path, str] | None = None) -> bool:
+    hashes = {} if hashes is None else hashes
     try:
-        return all(sha256_file(Path(item["path"])) == item["sha256"] for item in references)
-    except (OSError, KeyError):
+        for item in references:
+            path = Path(item["path"])
+            if path not in hashes:
+                hashes[path] = sha256_file(path)
+            if hashes[path] != item["sha256"]:
+                return False
+        return True
+    except (OSError, KeyError, ValueError):
         return False
+
+
+def _outputs_match(step: Mapping, hashes: dict[Path, str] | None = None) -> bool:
+    """A result is reusable only with a matching reference for each reported output."""
+    result = step.get("result")
+    if not isinstance(result, dict) or result.get("status", "complete") != "complete":
+        return False
+    outputs = result.get("outputs", [])
+    artifacts = step["artifacts"]
+    if not isinstance(outputs, list) or len(outputs) != len(artifacts):
+        return False
+    try:
+        for path, artifact in zip(outputs, artifacts, strict=True):
+            if not isinstance(path, str) or Path(path).resolve() != Path(artifact["path"]):
+                return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return _unchanged(artifacts, hashes)
 
 
 class RunContext:
@@ -149,10 +174,13 @@ class RunContext:
         state = self._load()
         lock = lock_state(self.root)
         actions = []
+        # A later step often consumes an earlier step's output. Hash each path once
+        # for this report only, never across separate status or execute calls.
+        hashes: dict[Path, str] = {}
         for name, step in state["steps"].items():
             if step["status"] == "complete":
-                input_changed = not _unchanged(step.get("inputs", []))
-                output_changed = not _unchanged(step.get("artifacts", []))
+                input_changed = not _unchanged(step["inputs"], hashes)
+                output_changed = not _outputs_match(step, hashes)
                 if input_changed or output_changed:
                     step["status"] = "stale"
                     step["next_actions"] = [{"action": "rerun", "step": name,
@@ -169,15 +197,16 @@ class RunContext:
         return {**state, "run": str(self.root), "lock": lock, "next_actions": actions}
 
     def execute(self, name: str, *, inputs: Sequence[Path], parameters: Mapping,
-                operation: Callable[[], dict]) -> dict:
+                operation: Callable[[], dict], reuse: bool = True) -> dict:
         with self.lock():
             state = self._load()
             references = [artifact_reference(path) for path in inputs]
             fingerprint = content_hash({"inputs": references, "parameters": parameters})
             previous = state["steps"].get(name, {})
-            if (previous.get("status") == "complete"
+            if (reuse and previous.get("status") == "complete"
                     and previous.get("input_sha256") == fingerprint
-                    and _unchanged(previous.get("artifacts", []))):
+                    and previous["inputs"] == references
+                    and _outputs_match(previous)):
                 return {**previous["result"], "reused": True}
             step: dict[str, Any] = {"status": "running", "input_sha256": fingerprint,
                                     "inputs": references, "artifacts": [], "next_actions": []}
@@ -192,12 +221,17 @@ class RunContext:
                 if result.get("status", "complete") == "complete" and not _unchanged(references):
                     result = {**result, "status": "stale", "next_actions": [
                         {"action": "rerun", "step": name, "reason": "input_changed"}]}
-                step.update(status=result.get("status", "complete"), result=result,
-                            artifacts=artifacts, items=result.get("items", {}),
-                            next_actions=result.get("next_actions", []))
+                state["steps"][name] = {
+                    **step, "status": result.get("status", "complete"), "result": result,
+                    "artifacts": artifacts, "items": result.get("items", {}),
+                    "next_actions": result.get("next_actions", []),
+                }
                 self._save(state)
                 return result
             except BaseException:
-                step.update(status="failed", next_actions=[{"action": "resume", "step": name}])
+                # Do not retry validation with a malformed or unserializable result.
+                state["steps"][name] = {
+                    **step, "status": "failed", "next_actions": [{"action": "resume", "step": name}],
+                }
                 self._save(state)
                 raise

@@ -16,12 +16,11 @@ from acquire_research_papers.artifacts import (
 )
 from acquire_research_papers.mineru import MineruCache, MineruExtractionError
 from acquire_research_papers.research.state import (
+    load_research_selection,
     read_run_manifest,
     update_run_manifest,
-    validate_review_audit,
     write_json,
 )
-from acquire_research_papers.selection import SelectionStore
 
 
 @dataclass(frozen=True)
@@ -39,7 +38,7 @@ class ResearchFullTextResult:
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8-sig").split("\n"):
             if not line.strip():
                 continue
             row = json.loads(line)
@@ -73,20 +72,9 @@ class ResearchFullTextWorkflow:
     ) -> ResearchFullTextResult:
         destination = root.resolve()
         run = read_run_manifest(destination)
-        selection_value = str(run.get("selection_manifest") or "")
-        selection_path = (destination / selection_value).resolve()
-        if not selection_value or destination not in selection_path.parents:
-            raise ValueError("research run has no safe frozen selection")
-        selection = SelectionStore.load(selection_path)
-        if (
-            selection.manifest.get("phase") != "research-review"
-            or selection.manifest.get("candidate_snapshot_sha256")
-            != run["candidates_sha256"]
-        ):
-            raise ValueError("research selection is not bound to this candidate snapshot")
-        validate_review_audit(destination, selection.manifest)
+        selection = load_research_selection(destination, run)
         acquisition = self.acquisition.run(
-            selection_path,
+            selection.manifest_path,
             destination / "acquisition",
             deferred_hosts=deferred_hosts,
             retry_manual=retry_manual,
@@ -193,6 +181,7 @@ class ResearchFullTextWorkflow:
             phase="full-text",
             status=status,
             full_text_run=manifest_path.name,
+            selection_sha256=selection.manifest["selected_sha256"],
             full_text_manifest=full_text_manifest.name,
             full_text_sha256=sha256_file(full_text_manifest),
         )

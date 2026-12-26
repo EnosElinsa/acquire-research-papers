@@ -68,6 +68,8 @@ def assess(
     maximum: int,
     truncated: bool,
     scope_years: Sequence[int] = (),
+    previous: dict[str, Any] | None = None,
+    graph_unavailable: bool = False,
 ) -> dict[str, Any]:
     """The saturation record written next to the research plan."""
     years = Counter(candidate.year for candidate in candidates if candidate.year)
@@ -95,14 +97,29 @@ def assess(
         actions.append({"action": "broaden_queries", "reason": (
             f"the {last_pass.label} pass still added {last_pass.new} new papers "
             f"({last_pass.new_share:.0%} of its results); add synonyms, older terminology, or "
-            "venue names to the brief and rerun discovery in a new directory")})
+            "venue names to the brief and run discover research --extend with the prior run")})
     last_step = _last_with_results(frontier)
     if last_step is not None and last_step.growing():
         signals.append("citation_frontier_growing")
         actions.append({"action": "widen_graph", "reason": (
             f"the last citation-graph step ({last_step.label}) still added {last_step.new} new "
             "papers; raise analysis.graph_seed_limit or analysis.graph_neighbors_per_direction")})
-    if skipped_seeds:
+    # A graph-only extension says nothing about keyword growth, and vice versa.
+    # Keep that warning until a later step in the same category has results.
+    if previous and candidates:
+        for last, signal, action in (
+            (last_pass, "search_still_growing", "broaden_queries"),
+            (last_step, "citation_frontier_growing", "widen_graph"),
+        ):
+            if last is None and signal in previous.get("signals", ()):
+                signals.append(signal)
+                actions.extend(item for item in previous.get("next_actions", ())
+                               if item.get("action") == action)
+    if graph_unavailable:
+        signals.append("graph_unavailable")
+        actions.append({"action": "configure_graph", "reason": (
+            "no citation provider is configured for the requested seeds")})
+    elif skipped_seeds:
         signals.append("seeds_not_expanded")
         actions.append({"action": "expand_seeds", "reason": (
             f"{len(skipped_seeds)} candidate seeds were not expanded because of "
@@ -125,8 +142,12 @@ def assess(
         actions.append({"action": "search_older_work", "reason": (
             f"every candidate is from the last {RECENT_YEARS} years; older or classic work may "
             "use different terminology")})
-    if not {"search_still_growing", "citation_frontier_growing", "seeds_not_expanded",
-            "candidate_limit_reached", "provider_failures"} & set(signals):
+    if not candidates:
+        signals.append("no_candidates")
+        actions.append({"action": "check_search_scope", "reason": (
+            "no candidates were found; check the scope, keywords and provider diagnostics")})
+    elif not {"search_still_growing", "citation_frontier_growing", "seeds_not_expanded",
+            "candidate_limit_reached", "provider_failures", "graph_unavailable"} & set(signals):
         signals.append("stable_within_bounds")
     return {
         "schema_version": 1,
@@ -157,6 +178,14 @@ def summary_lines(record: dict[str, Any]) -> list[str]:
     coverage = record.get("coverage", {})
     lines = [f"Signals: {', '.join(f'`{signal}`' for signal in record.get('signals', [])) or 'none'}.",
              "", str(record.get("scope_note", SCOPE_NOTE)), ""]
+    follow_up = record.get("follow_up")
+    if follow_up:
+        lines.append(f"- Follow-up retained {follow_up['retained_candidates']} candidates and "
+                     f"added {follow_up['added_candidates']}. Reused {follow_up['reused_requests']} "
+                     f"requests and attempted {follow_up['attempted_requests']}.")
+        if follow_up.get("dropped_by_limit"):
+            lines.append(f"- The candidate limit removed {follow_up['dropped_by_limit']} "
+                         "previously retained papers from this snapshot.")
     for step in passes.get("steps", []):
         lines.append(f"- Query pass `{step['step']}`: {step['returned']} in scope, "
                      f"{step['new']} new ({step['new_share']:.0%}).")

@@ -5,12 +5,14 @@ import json
 import math
 import os
 import sys
+import uuid
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, TypedDict
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -57,7 +59,7 @@ from acquire_research_papers.acquisition.manual_handoff import (
 )
 from acquire_research_papers.acquisition.manual_queue import ManualQueueSession
 from acquire_research_papers.acquisition.router import AdapterRouter
-from acquire_research_papers.artifacts import InvalidPdfError, atomic_write_bytes, sha256_file
+from acquire_research_papers.artifacts import InvalidPdfError, atomic_write_bytes, sha256_bytes, sha256_file
 from acquire_research_papers.bibliography import BibMissing, MetadataMismatch
 from acquire_research_papers.delivery import DeliveryResult, GenericDelivery
 from acquire_research_papers.discovery.contracts import (
@@ -101,7 +103,7 @@ from acquire_research_papers.mineru import (
     MineruRateLimited,
     MineruResult,
 )
-from acquire_research_papers.models import PaperStatus
+from acquire_research_papers.models import DOI_HOSTS, PaperStatus, doi_reference, normalize_doi
 from acquire_research_papers.paths import AppPaths, ensure_outside_repository
 from acquire_research_papers.registry import Registry
 from acquire_research_papers.research.evidence_workflow import ResearchEvidenceWorkflow
@@ -113,12 +115,19 @@ from acquire_research_papers.research.workflow import (
     ScopedSearcher,
 )
 from acquire_research_papers.resolver import AmbiguousInput, Resolver, UnsupportedPublisher
+from acquire_research_papers.run_context import RunContext
 from acquire_research_papers.selection import SelectionRecord, SelectionStore
 from acquire_research_papers.specs import (
     SpecValidationError,
     load_corpus_spec,
     load_research_brief,
 )
+
+
+def _research_context(paths: AppPaths, destination: Path) -> RunContext:
+    # All CLI phases share a lock, even before the new snapshot directory exists.
+    key = sha256_bytes(os.fsencode(os.path.normcase(destination.resolve())))
+    return RunContext(paths.runs / "research-locks" / key)
 
 
 _RUNTIME_SCRIPT_NAMES = frozenset(
@@ -659,36 +668,21 @@ class Application:
             status = PaperStatus.PAIR_VERIFIED
         if status is PaperStatus.PAIR_VERIFIED:
             self.registry.transition(paper_id, PaperStatus.DELIVERED)
-        self.registry.record_artifact(
-            paper_id,
-            kind="pdf",
-            path=result.pdf,
-            sha256=sha256_file(result.pdf),
-            source_url=pair.document.pdf_url,
-        )
-        self.registry.record_artifact(
-            paper_id,
-            kind="bibtex",
-            path=result.bibtex,
-            sha256=sha256_file(result.bibtex),
-            source_url=pair.document.bibtex_url,
-        )
-        self.registry.record_artifact(
-            paper_id,
-            kind="provenance",
-            path=result.provenance,
-            sha256=sha256_file(result.provenance),
-            source_url=pair.document.metadata.landing_url,
-        )
+        paths = {"pdf": result.pdf, "bibtex": result.bibtex, "provenance": result.provenance}
+        hashes = {kind: sha256_file(path) for kind, path in paths.items()}
+        sources = {"pdf": pair.document.pdf_url, "bibtex": pair.document.bibtex_url,
+                   "provenance": pair.document.metadata.landing_url}
+        for kind, path in paths.items():
+            self.registry.record_artifact(paper_id, kind=kind, path=path,
+                                          sha256=hashes[kind], source_url=sources[kind])
         self.registry.record_provenance(
             paper_id,
             source=source,
             source_url=pair.document.metadata.landing_url,
             payload={
-                "pdf": str(result.pdf),
-                "bibtex": str(result.bibtex),
-                "provenance": str(result.provenance),
                 **(registry_payload or {}),
+                **{kind: str(path.resolve()) for kind, path in paths.items()},
+                "delivery_sha256": hashes,
             },
         )
         return result
@@ -705,6 +699,9 @@ class Application:
                 bibtex=cached["bibtex"],
                 provenance=cached["provenance"],
             )
+        return self._fetch_uncached(value, destination, layout=layout)
+
+    def _fetch_uncached(self, value: str, destination: Path, *, layout: str) -> DeliveryResult:
         resolved = self.resolver.resolve(value)
         pair = resolved.adapter.acquire(resolved.document)
         return self._deliver_pair(
@@ -727,7 +724,8 @@ class Application:
         except ValueError as exc:
             raise AmbiguousInput(str(exc)) from exc
         workflow = FetchListWorkflow(
-            fetch=lambda value, root: self.fetch(value, root, layout=layout),
+            fetch=lambda value, root: self._fetch_uncached(value, root, layout=layout),
+            cached=self.registry.verified_delivery,
             min_host_interval_seconds=_PUBLISHER_INTERVAL_SECONDS,
             host_intervals=_HOST_INTERVAL_SECONDS,
             progress=progress,
@@ -985,7 +983,20 @@ class Application:
                 "message": "selected paper has no DOI or official publisher URL",
             }
         try:
+            expected = normalize_doi(record.doi)
+            url_doi = doi_reference(reference)
+            if expected and url_doi and expected != url_doi:
+                raise MetadataMismatch("DOI URL conflicts with the frozen selection")
+            if expected and not url_doi and record.official_url:
+                # A resolver URL with no usable DOI can still be resolved from the
+                # frozen DOI. A publisher URL remains the preferred source.
+                host = urlsplit(reference).hostname or ""
+                if host.casefold().rstrip(".") in DOI_HOSTS:
+                    reference = expected
             resolved, pair = self.resolver.acquire_exclusive(reference)
+            delivered = normalize_doi(pair.document.metadata.doi)
+            if delivered and (expected or url_doi) and delivered != (expected or url_doi):
+                raise MetadataMismatch("publisher DOI conflicts with the frozen selection")
             result = self._deliver_pair(
                 pair=pair,
                 destination=output,
@@ -1154,7 +1165,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     research = discover_modes.add_parser("research", help="plan evidence-driven literature research")
     research.add_argument("--brief", type=Path, required=True)
-    research.add_argument("--output", type=Path, required=True)
+    research.add_argument("--output", type=Path,
+                          help="new run directory (required unless extending a prior run)")
+    research.add_argument("--extend", type=Path, metavar="RUN",
+                          help="reuse verified candidates and completed requests from RUN; "
+                               "defaults to a new snapshot under RUN/follow-ups")
 
     acquire = subparsers.add_parser("acquire", help="acquire a frozen corpus selection")
     acquire_modes = acquire.add_subparsers(dest="acquire_mode", required=True)
@@ -1419,6 +1434,9 @@ def _run_cli(
         except (ValueError, OSError, KeyError, TypeError) as exc:
             _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
             return 64
+        finally:
+            if application is None and isinstance(library_app, Application):
+                library_app.registry.close()
     discovery_progress = (
         _stderr_discovery_progress if bool(getattr(args, "progress", False)) else None
     )
@@ -1592,16 +1610,27 @@ def _run_cli(
             if app.research_workflow is None:
                 raise AmbiguousInput("research discovery is not configured")
             try:
-                destination = ensure_outside_repository(args.output, app.repository_root)
-                result = app.research_workflow.run(
-                    load_research_brief(args.brief), destination
-                )
+                parent = (ensure_outside_repository(args.extend, app.repository_root)
+                          if args.extend else None)
+                output = args.output
+                if output is None:
+                    if parent is None:
+                        raise ValueError("discover research requires --output or --extend")
+                    output = parent / "follow-ups" / uuid.uuid4().hex
+                    if output.resolve().parent.parent != parent:
+                        raise ValueError("follow-ups must stay inside the research run")
+                destination = ensure_outside_repository(output, app.repository_root)
+                with _research_context(app.paths, destination).lock():
+                    result = app.research_workflow.run(
+                        load_research_brief(args.brief), destination, extend=parent
+                    )
             except ValueError as exc:
                 raise AmbiguousInput(str(exc)) from exc
             _emit(
                 {
                     "status": result.status,
                     "query_passes": result.query_passes,
+                    **({"follow_up": result.follow_up} if result.follow_up else {}),
                     "manifest": str(result.delivery.manifest) if result.delivery.manifest else None,
                     "pending_review": str(result.delivery.pending_review) if result.delivery.pending_review else None,
                     "evidence_map": str(result.delivery.evidence_map) if result.delivery.evidence_map else None,
@@ -1656,7 +1685,8 @@ def _run_cli(
         if args.command == "review" and args.review_mode == "research":
             try:
                 run_root = ensure_outside_repository(args.run, app.repository_root)
-                result = ResearchReviewWorkflow().run(run_root, args.decisions)
+                with _research_context(app.paths, run_root).lock():
+                    result = ResearchReviewWorkflow().run(run_root, args.decisions)
             except ValueError as exc:
                 raise AmbiguousInput(str(exc)) from exc
             _emit(
@@ -1714,12 +1744,13 @@ def _run_cli(
                 raise AmbiguousInput("research full-text acquisition is not configured")
             try:
                 run_root = ensure_outside_repository(args.run, app.repository_root)
-                result = app.research_fulltext.run(
-                    run_root,
-                    deferred_hosts=args.defer_host,
-                    retry_manual=args.retry_manual,
-                    parallel_hosts=args.parallel_hosts,
-                )
+                with _research_context(app.paths, run_root).lock():
+                    result = app.research_fulltext.run(
+                        run_root,
+                        deferred_hosts=args.defer_host,
+                        retry_manual=args.retry_manual,
+                        parallel_hosts=args.parallel_hosts,
+                    )
             except ValueError as exc:
                 raise AmbiguousInput(str(exc)) from exc
             _emit(
@@ -1741,7 +1772,10 @@ def _run_cli(
         if args.command == "evidence" and args.evidence_mode == "research":
             try:
                 run_root = ensure_outside_repository(args.run, app.repository_root)
-                result = ResearchEvidenceWorkflow().run(run_root, args.records, export_csv=args.export_csv)
+                with _research_context(app.paths, run_root).lock():
+                    result = ResearchEvidenceWorkflow().run(
+                        run_root, args.records, export_csv=args.export_csv
+                    )
             except ValueError as exc:
                 raise AmbiguousInput(str(exc)) from exc
             _emit(
@@ -1815,6 +1849,9 @@ def _run_cli(
     ) as exc:
         _emit({"status": "error", "error_code": "contract_error", "message": str(exc)})
         return 78
+    finally:
+        if application is None and isinstance(app, Application):
+            app.registry.close()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

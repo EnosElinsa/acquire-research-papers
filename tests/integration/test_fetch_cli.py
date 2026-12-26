@@ -304,6 +304,22 @@ def test_fetch_reuses_verified_delivery_across_application_restarts(tmp_path, ca
     assert second_adapter.acquire_calls == 0
 
 
+def test_cache_keeps_each_complete_delivery_without_mixing_files(tmp_path):
+    adapter = CountingAdapter()
+    app = Application.for_test(app_root=tmp_path / "app", repository_root=tmp_path / "repo",
+                               adapter=adapter)
+    root = tmp_path / "out"
+    reference = "https://publisher.example/paper"
+    first = app.fetch(reference, root / "a")
+    second = app.fetch(reference, root / "b")
+    doi = "10.1000/durable-cache"
+    assert app.registry.verified_delivery(doi, root / "a")["pdf"] == first.pdf
+    assert app.registry.verified_delivery(doi, root / "b")["pdf"] == second.pdf
+    second.bibtex.write_text("changed")
+    first.pdf.write_bytes(b"changed")
+    assert app.registry.verified_delivery(doi, root) is None
+
+
 def test_fetch_cli_routes_unsupported_publishers_to_manual_download(tmp_path, capsys) -> None:
     application = Application.for_test(
         app_root=tmp_path / "app",
@@ -346,3 +362,18 @@ def test_fetch_cli_reports_publisher_http_status_without_a_traceback(tmp_path, c
     assert exit_code == 78
     assert payload == {"status": "error", "error_code": "contract_error",
                        "message": "HTTP 404 from publisher.example"}
+
+
+def test_cli_closes_only_its_own_registry_on_failure(tmp_path, monkeypatch):
+    import sqlite3
+    import pytest
+    from acquire_research_papers.cli import Application, run_cli
+
+    app = Application.for_test(app_root=tmp_path / "data", repository_root=tmp_path / "repo")
+    command = ["fetch", "--input", "https://example.invalid/a", "--output", str(tmp_path / "out")]
+    assert run_cli(command, application=app) != 0
+    assert app.registry.journal_mode() == "wal"
+    monkeypatch.setattr(Application, "default", classmethod(lambda cls, **kwargs: app))
+    assert run_cli(command) != 0
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        app.registry.journal_mode()

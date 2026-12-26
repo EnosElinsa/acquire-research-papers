@@ -14,6 +14,14 @@ def test_registry_deduplicates_normalized_doi(tmp_path: Path) -> None:
     assert first == second
 
 
+def test_different_dois_remain_distinct_when_metadata_matches(tmp_path):
+    registry = Registry(tmp_path / "papers.db")
+    first = registry.upsert_paper(title="Editorial", year=2026, doi="10.1000/first")
+    second = registry.upsert_paper(title="Editorial", year=2026, doi="10.1000/second")
+    assert first != second
+    assert registry.upsert_paper(title="Editorial", doi="10.1000/SECOND") == second
+
+
 def test_registry_deduplicates_identity_when_doi_is_missing(tmp_path: Path) -> None:
     registry = Registry(tmp_path / "registry.sqlite")
     first = registry.upsert_paper(
@@ -97,6 +105,28 @@ def test_verified_delivery_reuse_rejects_tampered_artifacts(tmp_path: Path) -> N
         payload={},
     )
     assert registry.verified_delivery("10.1000/cached", output) == paths
+    assert registry.verified_delivery("doi:10.1000/CACHED", output) == paths
+    assert registry.verified_delivery("https://www.doi.org/10.1000%2FCached?x=1", output) == paths
 
     paths["pdf"].write_bytes(b"tampered")
     assert registry.verified_delivery("10.1000/cached", output) is None
+
+
+def test_registry_releases_abandoned_connection_and_close_is_idempotent(tmp_path):
+    import gc
+    import sqlite3
+
+    registry = Registry(tmp_path / "registry.sqlite")
+    registry.close()
+    registry.close()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        registry.journal_mode()
+
+    registry = Registry(tmp_path / "registry.sqlite")
+    connection = registry._connection
+    cycle = [registry]
+    cycle.append(cycle)
+    del cycle, registry
+    gc.collect()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")

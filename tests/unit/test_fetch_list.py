@@ -130,6 +130,99 @@ def test_a_stop_keeps_finished_rows_and_reports_where_the_list_stopped(tmp_path)
                                        "message": result["next_actions"][0]["message"]}]
 
 
+def test_paused_hosts_still_reuse_verified_deliveries_without_sleeping(tmp_path):
+    from acquire_research_papers.artifacts import sha256_file
+    from acquire_research_papers.http import RateLimited
+
+    cached = {"pdf": tmp_path / "paper.pdf", "bibtex": tmp_path / "paper.bib",
+              "provenance": tmp_path / "provenance.json"}
+    for path in cached.values():
+        path.write_bytes(b"test")
+    requests = []
+
+    def fetch(value, root):
+        requests.append(value)
+        raise RateLimited(429, "https://ieeexplore.ieee.org")
+
+    workflow = FetchListWorkflow(
+        fetch=fetch, cached=lambda value, root: cached if value.endswith("verified") else None,
+        min_host_interval_seconds=10, sleeper=lambda _: pytest.fail("cache hit should not wait"))
+    result = workflow.run(["10.1109/verified", "10.1109/limited", "10.1109/also-verified",
+                           "10.1109/other"], tmp_path)
+    assert requests == ["10.1109/limited"]
+    assert result["delivered"] == result["retryable"] == 2
+    rows = [json.loads(row) for row in (tmp_path / LEDGER_FILE).read_text().splitlines()]
+    assert rows[2]["provenance_sha256"] == sha256_file(cached["provenance"])
+    assert rows[3]["error_code"] == "host_paused"
+
+
+def test_list_application_checks_registry_even_for_a_rate_limited_host(tmp_path, verified_pair):
+    from acquire_research_papers.acquisition.base import SourceAdapter
+    from acquire_research_papers.http import RateLimited
+
+    requests = []
+
+    class Publisher(SourceAdapter):
+        name = "publisher"
+        production_hosts = frozenset({"publisher.example"})
+
+        def resolve(self, value):
+            requests.append(value)
+            if value.endswith("/busy"):
+                raise RateLimited(429, value)
+            return verified_pair.document
+
+        def acquire(self, document):
+            return verified_pair
+
+    app = Application.for_test(app_root=tmp_path / "app", repository_root=tmp_path / "repo",
+                               adapter=Publisher())
+    output = tmp_path / "out"
+    cached = verified_pair.document.metadata.landing_url
+    paper = app.fetch(cached, output)
+    busy = "https://publisher.example/busy"
+    listing = tmp_path / "list.txt"
+    listing.write_text(f"{busy}\n{cached}\nhttps://publisher.example/next\n", encoding="utf-8")
+    result = app.fetch_list(listing, output)
+    assert requests == [cached, busy]
+    assert [row["error_code"] for row in result["items"]] == ["rate_limited", "", "host_paused"]
+    assert result["items"][1]["pdf"] == str(paper.pdf)
+
+
+def test_a_delivery_with_missing_provenance_is_not_verified(tmp_path):
+    pdf, bib = tmp_path / "paper.pdf", tmp_path / "paper.bib"
+    pdf.write_bytes(PDF)
+    bib.write_bytes(b"@article{k,}")
+    result = FetchListWorkflow(fetch=lambda *_: DeliveryResult(
+        pdf, bib, tmp_path / "missing.json")).run(["10.1109/1"], tmp_path)
+    assert result["contract_error"] == 1
+
+
+def test_stop_while_notifying_returns_the_committed_ledger(tmp_path):
+    def fetch(value, root):
+        raise AccessRequired("manual")
+
+    def progress(event):
+        if event["event"] == "paper_finished":
+            raise KeyboardInterrupt
+
+    result = FetchListWorkflow(fetch=fetch, progress=progress).run(
+        ["10.1109/a", "10.1109/b"], tmp_path)
+    assert result["interrupted"] and result["not_attempted"] == 1
+    assert json.loads((tmp_path / LEDGER_FILE).read_text())["input"] == "10.1109/a"
+
+
+def test_manual_fetch_action_quotes_a_url_with_multiple_query_values(tmp_path):
+    def fetch(value, root):
+        raise AccessRequired("manual")
+
+    url = "https://openreview.net/forum?id=Ab&referrer=group"
+    result = FetchListWorkflow(fetch=fetch).run([url], tmp_path / "my papers")
+    command = result["next_actions"][0]["command"]
+    assert f"--input '{url}'" in command
+    assert command.endswith(f"--output '{tmp_path / 'my papers'}'")
+
+
 def test_fetch_input_file_runs_the_list_through_the_cli(tmp_path: Path, capsys) -> None:
     listing = tmp_path / "list.txt"
     listing.write_text("A title is not a reference\n", encoding="utf-8")
@@ -231,3 +324,12 @@ def test_result_file_receives_the_printed_result(tmp_path: Path, capsys) -> None
     assert code == 64
     assert json.loads(target.read_text(encoding="utf-8")) == json.loads(printed)
     assert json.loads(printed)["error_code"] == "invalid_input"
+
+
+def test_resolver_urls_deduplicate_decoded_doi_paths_and_ignore_tracking(tmp_path):
+    path = tmp_path / "list.txt"
+    path.write_text(
+        "doi:10.1109/X(1)\nhttps://WWW.DOI.ORG/10.1109%2Fx%281%29?ref=abc#section\n"
+        "https://dx.doi.org/10.1109/x(1)\n10.1109/x(1)\n10.1109/x%281%29\n"
+    )
+    assert read_input_list(path) == ["doi:10.1109/X(1)", "10.1109/x%281%29"]

@@ -15,14 +15,14 @@ from acquire_research_papers.research.evidence import EvidenceRecord
 from acquire_research_papers.research.planner import ResearchPlanner
 from acquire_research_papers.research.state import (
     claim_ids,
+    load_research_selection,
     read_run_manifest,
     update_run_manifest,
     validate_record,
-    validate_review_audit,
     write_json,
 )
 from acquire_research_papers.review_contracts import review_metadata
-from acquire_research_papers.selection import SelectionRecord, SelectionStore
+from acquire_research_papers.selection import SelectionRecord
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ class ResearchEvidenceResult:
 def _read_jsonl(path: Path, description: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8-sig").split("\n"):
             if not line.strip():
                 continue
             value = json.loads(line)
@@ -81,6 +81,41 @@ def _candidate(record: SelectionRecord) -> CandidateMetadata:
     )
 
 
+def load_prior_evidence(
+    root: Path, run: dict[str, Any], reviewed_path: Path, selected_sha256: str
+) -> list[dict[str, Any]]:
+    manifest_path = root / "research-evidence.json"
+    if not run.get("evidence_manifest") and not manifest_path.exists() and not reviewed_path.exists():
+        return []
+    if run.get("evidence_manifest") != manifest_path.name or not manifest_path.is_file():
+        raise ValueError("research evidence manifest is missing")
+    if "evidence_sha256" in run and sha256_file(manifest_path) != run["evidence_sha256"]:
+        raise ValueError("research evidence manifest SHA-256 mismatch")
+    try:
+        prior = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("research evidence manifest could not be read") from exc
+    if (
+        not isinstance(prior, dict)
+        or prior.get("phase") != "evidence"
+        or prior.get("candidate_snapshot_sha256") != run["candidates_sha256"]
+        or prior.get("selection_sha256") != selected_sha256
+        or prior.get("validated_reviews") != reviewed_path.name
+    ):
+        raise ValueError("research evidence is not bound to the current selection")
+    # Older evidence manifests only have a count. Revalidate every decision below,
+    # including after a new acquisition has filled previously pending papers.
+    if not reviewed_path.is_file() or (
+        "validated_reviews_sha256" in prior
+        and sha256_file(reviewed_path) != prior["validated_reviews_sha256"]
+    ):
+        raise ValueError("research evidence audit SHA-256 mismatch")
+    rows = _read_jsonl(reviewed_path, "validated research evidence")
+    if len(rows) != prior.get("reviewed"):
+        raise ValueError("research evidence audit count mismatch")
+    return rows
+
+
 class ResearchEvidenceWorkflow:
     """Import agent evidence only when it matches the frozen parsed full text."""
 
@@ -93,20 +128,23 @@ class ResearchEvidenceWorkflow:
             raise ValueError("research run has no valid full-text manifest")
         if sha256_file(fulltext_path) != run.get("full_text_sha256"):
             raise ValueError("research full-text manifest SHA-256 mismatch")
-        selection_path = (destination / str(run.get("selection_manifest") or "")).resolve()
-        if destination not in selection_path.parents:
-            raise ValueError("research run has no safe frozen selection")
-        selection = SelectionStore.load(selection_path)
-        validate_review_audit(destination, selection.manifest)
-        fulltext_rows = {
-            str(row.get("selection_id") or ""): row
-            for row in _read_jsonl(fulltext_path, "research full-text manifest")
-        }
+        selection = load_research_selection(destination, run)
+        known = {record.selection_id: record.key for record in selection.records}
+        fulltext_rows: dict[str, dict[str, Any]] = {}
+        for row in _read_jsonl(fulltext_path, "research full-text manifest"):
+            key = str(row.get("selection_id") or "")
+            if (
+                key not in known or key in fulltext_rows
+                or row.get("paper_id") != known[key]
+                or row.get("state") not in ("parsed", "pending")
+            ):
+                raise ValueError("invalid or duplicate research full-text manifest row")
+            fulltext_rows[key] = row
+        if len(fulltext_rows) != len(selection.records):
+            raise ValueError("research full-text manifest does not cover the selection")
         reviewed_path = destination / "validated-evidence-reviews.jsonl"
-        prior_rows = (
-            _read_jsonl(reviewed_path, "validated research evidence")
-            if reviewed_path.is_file()
-            else []
+        prior_rows = load_prior_evidence(
+            destination, run, reviewed_path, selection.manifest["selected_sha256"]
         )
         decision_rows = _read_jsonl(decisions_path, "research evidence decisions")
         decisions: dict[str, dict[str, Any]] = {}
@@ -122,8 +160,7 @@ class ResearchEvidenceWorkflow:
                     )
                 seen.add(selection_id)
                 decisions[selection_id] = row
-        known = {record.selection_id for record in selection.records}
-        if set(decisions) - known:
+        if set(decisions) - known.keys():
             raise ValueError("research evidence references an unknown selected paper")
 
         valid_claims = set(claim_ids(run["brief"]))
@@ -131,7 +168,7 @@ class ResearchEvidenceWorkflow:
         validated_reviews: list[dict[str, Any]] = []
         pending_rows: list[dict[str, str]] = []
         for record in selection.records:
-            fulltext = fulltext_rows.get(record.selection_id) or {}
+            fulltext = fulltext_rows[record.selection_id]
             decision = decisions.get(record.selection_id)
             if fulltext.get("state") != "parsed":
                 if decision is not None:
@@ -165,6 +202,9 @@ class ResearchEvidenceWorkflow:
             summary = str(decision.get("summary") or "").strip()
             if not summary:
                 raise ValueError("research evidence review summary is required")
+            pdf = Path(str(fulltext.get("pdf") or ""))
+            if not pdf.is_file() or sha256_file(pdf) != fulltext.get("pdf_sha256"):
+                raise ValueError("research PDF no longer matches its SHA-256")
             markdown = Path(str(fulltext.get("markdown") or "")).resolve()
             if not markdown.is_file() or sha256_file(markdown) != fulltext.get(
                 "markdown_sha256"
@@ -204,13 +244,6 @@ class ResearchEvidenceWorkflow:
                 }
             )
 
-        atomic_write_bytes(
-            reviewed_path,
-            b"".join(
-                json.dumps(row, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n"
-                for row in validated_reviews
-            ),
-        )
         pending_path = destination / "pending-evidence-review.csv"
         buffer = io.StringIO(newline="")
         writer = csv.DictWriter(buffer, fieldnames=["selection_id", "title", "reason"])
@@ -235,6 +268,13 @@ class ResearchEvidenceWorkflow:
             legacy=run.get("output_version", 1) < 2,
             export_csv=export_csv,
         )
+        atomic_write_bytes(
+            reviewed_path,
+            b"".join(
+                json.dumps(row, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n"
+                for row in validated_reviews
+            ),
+        )
         manifest_path = destination / "research-evidence.json"
         write_json(
             manifest_path,
@@ -249,6 +289,7 @@ class ResearchEvidenceWorkflow:
                 "pending": len(pending_rows),
                 "evidence_records": len(evidence),
                 "validated_reviews": reviewed_path.name,
+                "validated_reviews_sha256": sha256_file(reviewed_path),
                 "pending_reviews": pending_path.name if pending_path else None,
                 "reports": "reports",
             },
@@ -258,6 +299,7 @@ class ResearchEvidenceWorkflow:
             phase="evidence",
             status=status,
             evidence_manifest=manifest_path.name,
+            evidence_sha256=sha256_file(manifest_path),
             reports="reports",
         )
         return ResearchEvidenceResult(

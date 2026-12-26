@@ -17,6 +17,10 @@ Library audits report identities, duplicates, missing/ambiguous pairs, citation 
 
 Update stages official pairs; import/organize produce hash-bound plans; explicit apply checks hashes and keeps backups. Raw BibTeX bytes, BOM, encoding, and line endings are preserved. Optional `--metadata` inputs enable offline comparison; `update --verify-only` avoids acquisition. A bounded `--watch` observes user-downloaded ScienceDirect pairs and maintains one queue without automating a browser. See the [library reference](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/library-mode.md).
 
+Audits distinguish journal issues from article numbers and compare page ranges across dash styles. If a local file changes during an update, review the flagged pair and regenerate the plan before applying it.
+
+Keep the plan and `.arp-backups` together with the library. Apply checks all sources and destinations before changing files. Rollback checks the entire plan first and refuses to overwrite later edits or restore damaged backups. Resolve the reported conflict before retrying.
+
 ## Author bibliographies
 
 ```text

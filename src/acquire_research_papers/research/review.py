@@ -39,7 +39,7 @@ class ResearchReviewResult:
 def _load_decisions(path: Path) -> dict[str, dict[str, Any]]:
     decisions: dict[str, dict[str, Any]] = {}
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8-sig").split("\n")
         for line in lines:
             if not line.strip():
                 continue

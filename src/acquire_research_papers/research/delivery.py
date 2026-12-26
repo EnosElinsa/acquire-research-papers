@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from acquire_research_papers.artifacts import atomic_write_bytes, sha256_bytes
+from acquire_research_papers.artifacts import atomic_write_bytes, sha256_bytes, sha256_file
 from acquire_research_papers.discovery.corpus import CandidateMetadata
 from acquire_research_papers.research.evidence import EvidenceRecord
 from acquire_research_papers.research.planner import ResearchPlan
@@ -57,6 +57,8 @@ class ResearchDelivery:
         graph_edges: list[Any] | tuple[Any, ...] = (),
         graph_diagnostics: list[Any] | tuple[Any, ...] = (),
         graph_bounds: Any | None = None,
+        completed_requests: tuple[str, ...] = (),
+        follow_up: Mapping[str, Any] | None = None,
         saturation: Mapping[str, Any] | None = None,
         pending_paper_ids: list[str] | tuple[str, ...] = (),
         review_status_by_paper: Mapping[str, str] | None = None,
@@ -89,6 +91,7 @@ class ResearchDelivery:
 
             _write(citation_graph, json.dumps({
                 "schema_version": 1, "bounds": encode(graph_bounds),
+                "completed_requests": list(completed_requests),
                 "edges": [encode(edge) for edge in graph_edges],
                 "diagnostics": [encode(item) for item in graph_diagnostics],
             }, ensure_ascii=False, indent=2) + "\n")
@@ -103,7 +106,12 @@ class ResearchDelivery:
                 "candidate_count": len(candidates), "candidates_file": candidates_snapshot.name,
                 "candidates_sha256": sha256_bytes(candidate_bytes),
                 "citation_graph": citation_graph.name, "research_plan": research_plan.name,
-                **({"search_saturation": SATURATION_FILE} if saturation_path else {}),
+                "citation_graph_sha256": sha256_file(citation_graph),
+                "research_plan_sha256": sha256_file(research_plan),
+                **({"follow_up": follow_up} if follow_up else {}),
+                **({"search_saturation": SATURATION_FILE,
+                    "search_saturation_sha256": sha256_file(saturation_path)}
+                   if saturation_path else {}),
             }, ensure_ascii=False, indent=2) + "\n")
             return ResearchDeliveryResult(research_plan=research_plan, candidates_snapshot=candidates_snapshot,
                                           citation_graph=citation_graph, run_manifest=run_manifest,

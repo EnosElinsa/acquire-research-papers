@@ -12,7 +12,7 @@ from typing import Any
 from acquire_research_papers.models import normalize_doi
 
 from .audit import audit_library, pdf_evidence, read_bib, scan_library, write_csv
-from .metadata import digest, write_json
+from .metadata import digest, page_range_key, write_json
 from .plans import save_plan
 
 
@@ -95,8 +95,9 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
         if final:
             if evidence.get("early_access"):
                 raise ValueError("replacement PDF is still Early Access")
-            for field in ("volume", "pages", "article_number"):
-                if official.get(field) and title_key(fields.get(field)) != title_key(official[field]):
+            for field in ("volume", "issue", "pages", "article_number"):
+                normalize = page_range_key if field == "pages" else title_key
+                if official.get(field) and normalize(fields.get(field)) != normalize(official[field]):
                     raise ValueError("replacement citation has stale or missing issue placement")
     items, staged = [], {}
     for item in candidates:
@@ -146,11 +147,13 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
                 matches.setdefault(entry["doi"], []).append(entry)
         for row in items:
             if row["status"] == "staged" or len(matches.get(row["doi"], [])) != 1:
+                previous_hashes.pop(row["doi"], None)
                 continue
             entry = matches[row["doi"]][0]
             hashes = (entry["pdf_sha256"], entry["bib_sha256"])
             if all(baseline.get(entry[suffix]) == entry[suffix + "_sha256"] for suffix in ("pdf", "bib")):
                 row["reason"] = "preexisting_download_use_explicit_import"
+                previous_hashes.pop(row["doi"], None)
                 continue
             # Require two consecutive stable observations before staging user downloads.
             if previous_hashes.get(row["doi"]) == hashes:
@@ -179,14 +182,15 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
                 row.update(status="staged", reason="user_downloaded_pair")
             previous_hashes[row["doi"]] = hashes
         queue()
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or all(row["status"] == "staged" for row in items):
             break
         time.sleep(min(poll_interval, max(0, deadline - time.monotonic())))
     actions = []
-    for item in candidates:
-        if item["doi"] not in staged:
+    for item, row in zip(candidates, items, strict=True):
+        if row["status"] != "staged":
             continue
         pair = staged[item["doi"]]
+        replacements = []
         for suffix in ("pdf", "bib", "provenance"):
             source = Path(pair[suffix])
             existing = item.get(suffix)
@@ -194,16 +198,27 @@ def update_library(directory: Path | str, *, output: Path | str, application: An
                      else item.get("bib" if suffix == "pdf" else "pdf"))
             extension = ".provenance.json" if suffix == "provenance" else "." + suffix
             target = Path(existing) if existing else Path(other).with_suffix(extension)
-            action = {"operation": "replace" if target.exists() else "copy",
+            # Only the actual files identified during audit may be replaced. A sibling
+            # inferred from the stem can belong to a different, unverified delivery.
+            if not existing and target.exists():
+                row.update(status="manual_required", reason="unrelated_file_at_destination")
+                break
+            if existing and (not target.is_file() or digest(target) != item[suffix + "_sha256"]):
+                row.update(status="manual_required", reason="library_changed_since_audit")
+                break
+            action = {"operation": "replace" if existing else "copy",
                       "source": str(source), "target": str(target), "sha256": digest(source),
                       "doi": item["doi"]}
-            if target.exists():
-                action["target_sha256"] = digest(target)
-            actions.append(action)
+            if existing:
+                action["target_sha256"] = item[suffix + "_sha256"]
+            replacements.append(action)
+        else:
+            actions.extend(replacements)
+    queue()
     plan = output / "plan.json"
     save_plan(actions, source_root=output / "staged", target_root=root,
               output=plan, mode="update")
-    result = {"status": "staged" if staged else "manual_required" if items else "no_updates",
+    result = {"status": "staged" if actions else "manual_required" if items else "no_updates",
               "items": items, "plan": str(plan), "manual_queue": str(output / "manual-download.csv") if any(row["status"] != "staged" for row in items) else None}
     write_json(output / "update.json", result)
     return result

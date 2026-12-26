@@ -1145,3 +1145,178 @@ def test_a_host_that_asks_for_a_crawl_delay_gets_its_own_spacing(tmp_path: Path)
     assert result.complete
     # Before each host's second paper: 10 s for the host with a crawl delay, 2 s otherwise.
     assert sorted(pauses) == [2.0, 10.0]
+
+
+def test_doi_resolver_urls_without_a_doi_field_use_the_publisher_guard(tmp_path):
+    from dataclasses import replace
+
+    store = make_selection(tmp_path / "source")
+    selection = SelectionStore.write(
+        tmp_path / "selection", store.manifest["spec"],
+        [replace(record, doi=None, official_url=f"https://doi.org/10.1109/{record.key}")
+         for record in store.records])
+    calls = []
+    result = CorpusAcquisitionWorkflow(
+        acquirer=lambda record, _: calls.append(record.key) or {}
+    ).run(selection.manifest_path, tmp_path / "out", deferred_hosts=["ieeexplore.ieee.org"])
+    assert calls == []
+    assert result.manual_required == len(store.records)
+
+
+def test_parallel_failure_does_not_leave_background_writers(tmp_path):
+    import threading
+    from acquire_research_papers.acquisition.corpus import _attempt_by_host
+
+    store = _mixed_hosts(tmp_path / "selection", [
+        ("slow.example", "slow-1"), ("failed.example", "failed-1"),
+        ("slow.example", "slow-2")])
+    both_started = threading.Barrier(2, timeout=10)
+    finished = threading.Event()
+    calls = []
+
+    def attempt(record):
+        calls.append(record.key)
+        if record.key == "slow-1":
+            both_started.wait()
+            finished.wait(0.2)
+            finished.set()
+        elif record.key == "failed-1":
+            both_started.wait()
+            raise ValueError("publisher failure")
+
+    with pytest.raises(ValueError, match="publisher failure"):
+        _attempt_by_host(list(store.records), attempt, 2)
+    assert finished.is_set()
+    assert "slow-2" not in calls
+
+
+def test_a_changed_selection_cannot_publish_a_complete_delivery_manifest(tmp_path):
+    store = make_selection(tmp_path / "selection")
+    output = tmp_path / "out"
+
+    def acquire(record, root):
+        store.selected_path.write_bytes(b"changed")
+        return delivered_outcome(record, root)
+
+    with pytest.raises(ValueError, match="frozen selection changed"):
+        CorpusAcquisitionWorkflow(acquirer=acquire).run(store.manifest_path, output)
+    assert json.loads((output / "delivery-manifest.json").read_text())["status"] == "in_progress"
+    assert not (output / "paper-manifest.csv").exists()
+
+
+@pytest.mark.parametrize("kind", ["pdf", "bibtex", "provenance"])
+def test_manual_reconciliation_refuses_a_changed_prior_delivery(tmp_path, kind):
+    from acquire_research_papers.acquisition.corpus import reconcile_manual_imports
+
+    store = make_selection(tmp_path / "selection")
+    output = tmp_path / "out"
+    result = CorpusAcquisitionWorkflow(acquirer=delivered_outcome).run(store.manifest_path, output)
+    original_ledger = result.acquisition_path.read_bytes()
+    Path(_ledger(result)[0][kind]).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="no longer verifies"):
+        reconcile_manual_imports(store.manifest_path, output)
+    assert result.acquisition_path.read_bytes() == original_ledger
+
+
+@pytest.mark.parametrize("change", [
+    {"state": "other"}, {"access_refused": True}, {"key": "a different paper"},
+    {"title": "A different title"}, {"official_url": "https://other.example/paper"},
+    {"state": "manual_required", "access_refused": True, "error_code": "access_required",
+     "message": None},
+])
+def test_invalid_ledger_rows_fail_before_any_new_attempt(tmp_path, change):
+    store = make_selection(tmp_path / "selection")
+    output = tmp_path / "out"
+    result = CorpusAcquisitionWorkflow(acquirer=lambda *_: {
+        "error_code": "network_transient",
+    }).run(store.manifest_path, output)
+    rows = _ledger(result)
+    rows[0].update(change)
+    ledger = "".join(json.dumps(row) + "\n" for row in rows).encode()
+    result.acquisition_path.write_bytes(ledger)
+    original = result.manifest_path.read_bytes()
+    with pytest.raises(ValueError, match="unreadable acquisition manifest"):
+        CorpusAcquisitionWorkflow(acquirer=delivered_outcome).run(store.manifest_path, output)
+    assert result.acquisition_path.read_bytes() == ledger
+    assert result.manifest_path.read_bytes() == original
+
+
+def test_checkpoint_serialization_scales_with_the_number_of_papers(tmp_path, monkeypatch):
+    import acquire_research_papers.acquisition.corpus as corpus
+
+    store = make_many(tmp_path / "selection", 20)
+    original = corpus.json.dumps
+    serialized = []
+
+    def dumps(value, *args, **kwargs):
+        if isinstance(value, dict) and "selection_id" in value and "state" in value:
+            serialized.append(value["selection_id"])
+        return original(value, *args, **kwargs)
+
+    monkeypatch.setattr(corpus.json, "dumps", dumps)
+    result = CorpusAcquisitionWorkflow(acquirer=delivered_outcome).run(
+        store.manifest_path, tmp_path / "out")
+    assert result.complete
+    assert len(serialized) <= 3 * len(store.records)
+
+
+def test_another_batch_cannot_race_the_same_output_even_before_delivery(tmp_path):
+    from acquire_research_papers.acquisition.fetch_list import FetchListWorkflow
+
+    store = make_selection(tmp_path / "selection")
+    output = tmp_path / "delivery"
+    blocked = []
+
+    def acquire(record, root):
+        if record.key == "blocked":
+            with pytest.raises(ValueError, match="in use"):
+                CorpusAcquisitionWorkflow(acquirer=delivered_outcome).run(
+                    store.manifest_path, output)
+            with pytest.raises(ValueError, match="in use"):
+                FetchListWorkflow(fetch=lambda *_: pytest.fail("unexpected fetch")).run(
+                    ["10.1109/x"], output)
+            blocked.append(record.key)
+        return delivered_outcome(record, root)
+
+    batch = CorpusAcquisitionWorkflow(acquirer=acquire)
+    assert batch.run(store.manifest_path, output).complete
+    assert blocked == ["blocked"]
+    assert batch.run(store.manifest_path, output).complete
+
+
+def test_overlapping_reservations_are_rejected_before_publisher_contact(tmp_path):
+    from dataclasses import replace
+
+    original = make_selection(tmp_path / "source")
+    first, second = original.records
+    store = SelectionStore.write(
+        tmp_path / "selection", original.manifest["spec"],
+        [first, replace(second, relative_pdf=first.relative_pdf)])
+    calls = []
+    workflow = CorpusAcquisitionWorkflow(acquirer=lambda record, _: calls.append(record.key) or {})
+    with pytest.raises(ValueError, match="path collision"):
+        workflow.run(store.manifest_path, tmp_path / "delivery")
+    assert not calls
+
+
+def test_selected_paper_falls_back_to_frozen_doi_and_checks_returned_identifier(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    record = make_selection(tmp_path / "selection", publisher_host="doi.org").records[0]
+    app = Application.for_test(app_root=tmp_path / "app", repository_root=tmp_path / "repo")
+    calls = []
+
+    def acquire(reference):
+        calls.append(reference)
+        return None, SimpleNamespace(document=SimpleNamespace(metadata=SimpleNamespace(doi="10.1000/other")))
+
+    monkeypatch.setattr(app.resolver, "acquire_exclusive", acquire)
+    delivery = tmp_path / "delivery"
+    result = app.acquire_selected(record, delivery)
+    assert result["error_code"] == "contract_error" and "publisher DOI" in result["message"]
+    assert calls == [record.doi] and not delivery.exists()
+    conflicting = replace(record, official_url="https://doi.org/10.1000/different")
+    result = app.acquire_selected(conflicting, delivery)
+    assert result["error_code"] == "contract_error" and "DOI URL" in result["message"]
+    assert calls == [record.doi] and not delivery.exists()

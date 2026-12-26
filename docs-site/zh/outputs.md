@@ -5,6 +5,7 @@
 | 工作流 / 阶段 | 应保留的状态 | 面向用户的结果 / 可选导出 |
 | --- | --- | --- |
 | 单篇获取 | 正式 PDF、原始 BibTeX 和 provenance | 核验后的文件对，不生成报告目录 |
+| 清单下载 | `fetch-ledger.jsonl` 中成功交付的记录包含 `pdf_sha256`、`bibtex_sha256` 和 `provenance_sha256` | 逐篇状态及所需的人工下载命令 |
 | Corpus 发现 | 请求、`coverage.jsonl`、候选、证据包、来源错误和 manifest | 仅有缺失元数据时写 `pending-metadata.csv` |
 | Corpus 复核 | 复核决定、`selected-papers.jsonl`、选集和复核 manifest | `pending-review.csv` 受哈希绑定，完成后仍保留空队列 |
 | Corpus 获取 | 获取账本、选集绑定、交付 manifest 和正式文件对 | `paper-manifest.csv`；人工/重试队列仅在非空时生成 |
@@ -14,6 +15,8 @@
 | 作者文献 | 含来源、身份、日期证据的 `author-discovery.json` | `report.md`；`--export-csv` 增加 `author-discovery.csv` |
 | 文献库审计 | `audit.json` | `report.md`、非空人工队列；`--export-csv` 增加 `audit.csv` |
 | 文献库更新 / 导入 / 整理 | 待审计划、暂存文件、provenance、备份和 apply journal | 审核后执行计划，保留备份供回滚 |
+
+使用 `discover research --extend` 时，新运行清单的 `follow_up` 会记录上轮哈希和保留、新增、移除的候选数。再次打开运行时还会核验计划、引用图和检索饱和度记录。请保持原始快照和评审文件不变。
 
 新 Research 运行标记 `output_version: 2`。没有该字段的旧运行继续使用旧报告布局，不重写冻结字节或哈希。新布局将 research manifest 和 nearest-work matrix 合并为可选 `papers.csv`；证据位置、claim 状态及适用的有界 gap 结论合并到 `report.md`，检索溯源保留在 `research-plan.json`。不带 CSV 导出选项重新运行时，只清除已知生成文件；待办解决后清除对应队列。不要用这些生成文件名保存手工编辑内容。
 

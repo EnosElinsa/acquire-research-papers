@@ -47,9 +47,28 @@ Act on the signals before review:
 | `candidate_limit_reached` | The candidate list hit its maximum; lower-ranked papers were cut | Review the ranking or narrow the brief |
 | `provider_failures` | A search or graph provider failed | Rerun later; its results are missing |
 | `no_recent_work` / `no_earlier_work` | No candidate falls in the last three scope years, or every candidate does | Add current or older terminology and venues |
+| `no_candidates` | No paper matched | Check the scope, terms and provider diagnostics before review |
+| `graph_unavailable` | No provider was available for the requested seeds | Check the citation provider configuration |
 | `stable_within_bounds` | None of the growth or limit signals fired | Proceed to review |
 
-Rerun discovery into a new directory with the changed brief. `stable_within_bounds` means only that this run's own queries and bounds stopped adding papers. Never report it as recall or as proof that no other work exists.
+`stable_within_bounds` only describes the observed growth within these queries and limits. It cannot establish recall or rule out other work.
+
+## Extend a search
+
+Copy the brief to `wider.yaml` and add synonyms, older terminology or seeds. Keep `research_question` and `question_type` unchanged.
+
+```text
+arp discover research --brief wider.yaml --extend run-1 --output run-2
+arp review research --run run-2 --decisions run-2-decisions.jsonl
+```
+
+Omit `--output` to create a snapshot under `run-1/follow-ups/<id>/`. Use the directory containing the returned `run_manifest` for review, acquisition and evidence. Write new decisions for **every** candidate in the new snapshot. The original files stay intact.
+
+An extension rechecks the old candidates against the new scope, merges the results, reranks the papers and applies `analysis.max_candidates`. Read `follow_up` for the number retained, added, filtered out or removed by the limit (`dropped_by_limit`). A high-ranked new paper can displace an older one. A narrower query alone does not remove previous matches. Start a fresh run without `--extend` to replace the search or refresh all sources.
+
+The CLI reuses successful requests with matching provider, scope, terms or graph direction and depth. It retries failed requests and repeats searches after empty or truncated snapshots. Older runs without verified request history can supply candidates only. Growth signals carry over when the scope is unchanged and the corresponding steps yield no new measurements. Step counts describe this extension.
+
+Keep the PDF, parsed Markdown and review files available. Evidence import checks both files on disk and requires one full-text entry per selected paper. Later imports also verify the evidence manifest and previously validated reviews. If a parse has expired, run `acquire research` again and review any changed text before importing evidence.
 
 ## Reference
 

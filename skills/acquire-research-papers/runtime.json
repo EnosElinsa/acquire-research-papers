@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "package": "acquire-research-papers",
-  "version": "0.17.2",
+  "version": "0.18.0",
   "wheel": {
-    "url": "https://github.com/EnosElinsa/acquire-research-papers/releases/download/v0.17.2/acquire_research_papers-0.17.2-py3-none-any.whl",
-    "sha256": "c2c360040c5049b6a062359475c6335238939f97df7e5e980451686f42254c06"
+    "url": "https://github.com/EnosElinsa/acquire-research-papers/releases/download/v0.18.0/acquire_research_papers-0.18.0-py3-none-any.whl",
+    "sha256": "996f1039711cabc2f5a91dd9a76c02d343db9e8db12eb3837cce0b88c3073680"
   }
 }

@@ -18,7 +18,7 @@ class SpecValidationError(ValueError):
 
 def _read_mapping(path: Path) -> dict[str, Any]:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
         value = json.loads(text) if path.suffix.lower() == ".json" else yaml.safe_load(text)
     except (OSError, json.JSONDecodeError, yaml.YAMLError) as exc:
         raise SpecValidationError(f"unable to read {path.name}: {exc}") from exc
@@ -87,6 +87,18 @@ def load_research_brief(path: Path) -> dict[str, Any]:
     brief = _validate(_read_mapping(path), "research-brief.schema.json")
     brief.setdefault("work_under_review", {})
     brief.setdefault("claims", [])
+    seen: set[str] = set()
+    for index, claim in enumerate(brief["claims"], start=1):
+        if isinstance(claim, str):
+            key, text = f"claim-{index}", claim
+        else:
+            key, text = claim["id"].strip(), claim["text"]
+            claim["id"] = key
+        if not key or not text.strip():
+            raise SpecValidationError(f"claims.{index - 1}: expected nonempty ID and text")
+        if key in seen:
+            raise SpecValidationError(f"claims.{index - 1}: duplicate claim ID {key}")
+        seen.add(key)
     brief.setdefault("seed_papers", [])
     brief.setdefault("analysis", {})
     brief["analysis"].setdefault("max_full_text_papers", 20)

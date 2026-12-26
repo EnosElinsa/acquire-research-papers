@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 from collections import defaultdict
 from collections.abc import Mapping
@@ -18,11 +19,27 @@ DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"{}]+", re.IGNORECASE)
 IGNORED_DIRS = {".arp-backups", ".arp-staging", ".git", "__pycache__"}
 
 
-def files(root: Path, suffix: str):
-    for path in sorted(root.rglob("*"), key=lambda p: str(p).casefold()):
-        if (path.is_file() and not path.is_symlink() and path.suffix.casefold() == suffix
-                and not IGNORED_DIRS.intersection(path.relative_to(root).parts)):
-            yield path
+def _inventory(root: Path) -> list[Path]:
+    found = []
+    for directory, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d.casefold() not in IGNORED_DIRS]
+        for name in names:
+            if name.casefold().endswith((".pdf", ".bib", "provenance.json")):
+                path = Path(directory) / name
+                if not path.is_symlink() and path.is_file():
+                    found.append(path)
+    return sorted(found, key=lambda p: (str(p).casefold(), str(p)))
+
+
+def _doi_token(value: str) -> str | None:
+    # Preserve balanced parentheses in DOI suffixes, dropping only outer delimiters.
+    token = value.rstrip(".,;")
+    for closing, opening in (("]", "["), (")", "(")):
+        extra = token.count(closing) - token.count(opening)
+        while extra > 0 and token.endswith(closing):
+            token = token[:-1].rstrip(".,;")
+            extra -= 1
+    return normalize_doi(token)
 
 
 def read_bib(path: Path) -> tuple[dict, str]:
@@ -34,6 +51,10 @@ def read_bib(path: Path) -> tuple[dict, str]:
     fields["title"] = re.sub(r"[{}]", "", fields.get("title", ""))
     fields["venue"] = fields.get("journal") or fields.get("booktitle") or ""
     fields["entry_type"] = parsed.entry_type
+    if parsed.entry_type == "article":
+        fields["issue"] = fields.get("issue") or fields.get("number")
+        fields["article_number"] = (fields.get("article_number") or fields.get("articleno")
+                                    or fields.get("eid"))
     fields["authors"] = list(parsed.author_surnames)
     # Ordinary BibTeX year/month do not establish whether a date is online or issue publication.
     fields["issue_date"] = fields.get("issue_date") or fields.get("date")
@@ -48,7 +69,7 @@ def pdf_evidence(path: Path) -> dict:
         for page in reader.pages[:2]:
             fragments.append(page.extract_text() or "")
         found = sorted({doi for match in DOI.findall("\n".join(fragments))
-                        if (doi := normalize_doi(match.rstrip(".,;)]")))})
+                        if (doi := _doi_token(match))})
         early = bool(re.search(r"\bearly\s+access\b|\barticle\s+in\s+press\b|\baccepted\s+manuscript\b",
                                "\n".join(fragments), re.IGNORECASE))
         return {"dois": found, "pages": len(reader.pages),
@@ -61,15 +82,37 @@ def scan_library(directory: Path | str) -> dict:
     root = Path(directory).resolve()
     if not root.is_dir():
         raise ValueError("library directory does not exist")
-    pdfs = list(files(root, ".pdf"))
+    paths = _inventory(root)
+    pdfs = [p for p in paths if p.suffix.casefold() == ".pdf"]
     pdf_by_stem: dict[str, list[Path]] = defaultdict(list)
     for path in pdfs:
         pdf_by_stem[str(path.with_suffix("")).casefold()].append(path)
     evidence = {str(path): pdf_evidence(path) for path in pdfs}
     pdf_hashes = {str(path): digest(path) for path in pdfs}
+    pdf_by_hash: dict[tuple[Path, str], list[Path]] = defaultdict(list)
+    pdf_by_doi: dict[str, list[Path]] = defaultdict(list)
+    for path in pdfs:
+        pdf_by_hash[path.parent, pdf_hashes[str(path)]].append(path)
+        identifiers = evidence[str(path)]["dois"]
+        if len(identifiers) == 1:
+            pdf_by_doi[identifiers[0]].append(path)
+    # One flat library may have thousands of records. Index each proof only once.
+    proofs: dict[tuple[Path, str, str], list[tuple[Path, list[Path], str]]] = defaultdict(list)
+    for path in paths:
+        if not path.name.casefold().endswith("provenance.json"):
+            continue
+        try:
+            proof = read_json(path)
+            doi = normalize_doi(proof.get("metadata", {}).get("doi"))
+            matches = pdf_by_hash.get((path.parent, proof.get("pdf_sha256")))
+            if doi and matches and isinstance(proof.get("bibtex_sha256"), str):
+                key = path.parent, proof["bibtex_sha256"], doi
+                proofs[key].append((path, matches, str(proof.get("bibtex_source", "manual_import"))))
+        except (AttributeError, TypeError, ValueError):
+            continue
     items = []
     used = set()
-    for bib in files(root, ".bib"):
+    for bib in (p for p in paths if p.suffix.casefold() == ".bib"):
         item: dict[str, Any] = {"bib": str(bib), "bib_sha256": digest(bib), "pdf": None,
                                 "doi": None, "status": "ambiguous", "citation_source": "manual_import"}
         try:
@@ -81,24 +124,19 @@ def scan_library(directory: Path | str) -> dict:
             continue
         candidates = pdf_by_stem.get(str(bib.with_suffix("")).casefold(), [])
         pairing = "filename"
-        for provenance in sorted(bib.parent.glob("*provenance.json")):
-                try:
-                    proof = read_json(provenance)
-                    if (proof.get("bibtex_sha256") != item["bib_sha256"]
-                            or normalize_doi(proof.get("metadata", {}).get("doi")) != item["doi"]):
-                        continue
-                    proven = [p for p in pdfs if p.parent == bib.parent
-                                  and pdf_hashes[str(p)] == proof.get("pdf_sha256")]
-                    if proven:
-                        candidates = proven
-                        pairing = "hash_bound_provenance"
-                        item["provenance"] = str(provenance)
-                        item["citation_source"] = proof.get("bibtex_source", "manual_import")
-                        break
-                except (OSError, ValueError, AttributeError):
-                    continue
+        bound = proofs.get((bib.parent, item["bib_sha256"], item["doi"]))
+        if bound:
+            provenance, proven, citation_source = bound[0]
+            if any(other != proven for _, other, _ in bound[1:]):
+                item["diagnostic"] = "conflicting provenance records match different PDFs"
+                items.append(item)
+                continue
+            candidates = proven
+            pairing = "hash_bound_provenance"
+            item.update(provenance=str(provenance), provenance_sha256=digest(provenance),
+                        citation_source=citation_source)
         if not candidates and item["doi"]:
-            candidates = [p for p in pdfs if evidence[str(p)]["dois"] == [item["doi"]]]
+            candidates = pdf_by_doi.get(item["doi"], [])
             pairing = "exact_pdf_doi"
         if len(candidates) > 1:
             item["diagnostic"] = "multiple PDFs match the citation"
@@ -119,8 +157,9 @@ def scan_library(directory: Path | str) -> dict:
             elif not item["doi"]:
                 item.update(status="ambiguous", diagnostic="citation has no stable DOI identity")
             elif (not identifiers and pairing != "hash_bound_provenance"
-                  and re.sub(r"\W", "", evidence[str(pdf)].get("title", "")).casefold()
-                  != re.sub(r"\W", "", fields.get("title", "")).casefold()):
+                  and (not re.search(r"\w", fields.get("title", ""))
+                       or re.sub(r"\W", "", evidence[str(pdf)].get("title", "")).casefold()
+                       != re.sub(r"\W", "", fields.get("title", "")).casefold())):
                 item.update(status="ambiguous", diagnostic="PDF identity requires confirmation; filename alone is insufficient")
             else:
                 item["status"] = "paired"

@@ -307,16 +307,24 @@ def dispatch(args, *, application=None) -> dict:
         inputs.append(selection.selected_path)
     # Options that change how a command reports, not what it computes, stay out of the
     # run fingerprint, so adding them to a rerun still resumes the same step.
-    parameters = {name: str(value) if isinstance(value, Path) else value
+    parameters = {name: str(value.resolve()) if isinstance(value, Path) else value
                   for name, value in vars(args).items()
-                  if name not in {"env_file", "result_file", "progress"}}
+                  if name not in {"env_file", "result_file", "progress", "fresh"}}
+
+    owned: Application | None = None
 
     def app():
-        from acquire_research_papers.cli import _stderr_discovery_progress
-        return application or Application.default(env_file=args.env_file,
-            load_discovery_api_keys=True, ieee_profile=getattr(args, "ieee_profile", None),
-            discovery_progress=(_stderr_discovery_progress if getattr(args, "progress", False)
-                                else None))
+        nonlocal owned
+        if application is not None:
+            return application
+        if owned is None:
+            from acquire_research_papers.cli import _stderr_discovery_progress
+            owned = Application.default(
+                env_file=args.env_file, load_discovery_api_keys=True,
+                ieee_profile=getattr(args, "ieee_profile", None),
+                discovery_progress=(_stderr_discovery_progress if getattr(args, "progress", False)
+                                    else None))
+        return owned
 
     def operation():
         payload = {}
@@ -342,9 +350,10 @@ def dispatch(args, *, application=None) -> dict:
             if cache is None:
                 raise ValueError("parser cache is not configured")
             parsed = cache.parse(args.pdf.resolve())
+            pdf_hash = sha256_file(args.pdf)
             payload = {"pdf": str(args.pdf.resolve()), "markdown": str(parsed.markdown),
-                       "paper_id": "sha256:" + sha256_file(args.pdf),
-                       "full_text_sha256": sha256_file(args.pdf),
+                       "paper_id": "sha256:" + pdf_hash,
+                       "full_text_sha256": pdf_hash,
                        "markdown_sha256": sha256_file(parsed.markdown), "mode": parsed.mode,
                        "source_trust": "user-supplied", "official_acquisition_complete": False,
                        "outputs": [str(parsed.markdown)]}
@@ -466,11 +475,16 @@ def dispatch(args, *, application=None) -> dict:
         except MineruExtractionError:
             return {"status": "failed", "completed": 0,
                     "next_actions": [{"action": "doctor", "reason": "parser_failed"}]}
+        finally:
+            if owned is not None:
+                owned.registry.close()
+
     if run:
         if args.command == "evidence":
             parse_result = read_value(args.parse_result)
             inputs.extend([Path(parse_result["pdf"]), Path(parse_result["markdown"])])
         mode = next((str(v) for k, v in vars(args).items() if k.endswith("_mode")), "default")
         step = args.command + ":" + mode + ":" + content_hash(parameters)[:12]
-        return RunContext(run).execute(step, inputs=inputs, parameters=parameters, operation=guarded)
+        return RunContext(run).execute(step, inputs=inputs, parameters=parameters, operation=guarded,
+                                       reuse=not getattr(args, "fresh", False))
     return guarded()

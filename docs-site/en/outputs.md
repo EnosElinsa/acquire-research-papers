@@ -5,6 +5,7 @@ Read the CLI result for current status, counts, next actions and available paths
 | Workflow / stage | State to retain | Human result / optional export |
 | --- | --- | --- |
 | Single paper | Verified PDF, raw publisher BibTeX and provenance | The verified pair; no report tree |
+| List download | `fetch-ledger.jsonl` with `pdf_sha256`, `bibtex_sha256` and `provenance_sha256` for delivered entries | Per-paper status and any manual download commands |
 | Corpus discovery | Request, `coverage.jsonl`, candidates, evidence packets, discovery errors and manifest | `pending-metadata.csv` only when blocked metadata exists |
 | Corpus review | Reviewed candidates, `selected-papers.jsonl`, selection and review manifests | `pending-review.csv` stays hash-bound, including an empty completed queue |
 | Corpus acquisition | Acquisition ledger, selection binding, delivery manifest and official pairs | `paper-manifest.csv`; manual/retry queues only when nonempty |
@@ -14,6 +15,8 @@ Read the CLI result for current status, counts, next actions and available paths
 | Author bibliography | `author-discovery.json` with source/identity/date evidence | `report.md`; `--export-csv` adds `author-discovery.csv` |
 | Library audit | `audit.json` | `report.md`; nonempty manual queue; `--export-csv` adds `audit.csv` |
 | Library update / import / organize | Reviewed plan, staged pairs, provenance, backups and apply journal | Review and apply the plan; keep backups for rollback |
+
+For `discover research --extend`, `follow_up` in the new run manifest records the parent hashes and counts of retained, added and removed candidates. The plan, graph and saturation record are also checked when reopening the run. Keep the original snapshot and review files unchanged.
 
 New research runs record `output_version: 2`. Runs without it resume using their legacy report layout; frozen bytes and hashes are retained. In the new layout, the old research manifest and nearest-work matrix are combined into optional `papers.csv`; evidence map, claim status and the applicable bounded gap conclusion share `report.md`. Search provenance stays in `research-plan.json`. Re-running without CSV export clears only the named generated CSV views; resolved action queues disappear. Do not store hand-edited files under these generated names.
 

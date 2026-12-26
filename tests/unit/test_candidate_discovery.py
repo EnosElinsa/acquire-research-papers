@@ -483,6 +483,24 @@ def test_invalid_timeout_rejected_before_search(timeout, tmp_path, capsys):
     assert not (tmp_path / "out.json").exists()
 
 
+def test_fresh_bypasses_cached_run_step_each_time(tmp_path, capsys):
+    class Coordinator:
+        calls = 0
+
+        def discover(self, request, **options):
+            self.calls += 1
+            return DiscoveryBatch((paper(str(self.calls)),), covered_slices=("source",))
+
+    app = Application.for_test(app_root=tmp_path / "app", repository_root=tmp_path / "repo")
+    app.candidate_coordinator = coordinator = Coordinator()
+    command = ["discover", "candidates", "--query", "planning", "--output", str(tmp_path / "out.json"),
+               "--run", str(tmp_path / "steps"), "--fresh"]
+    for _ in range(2):
+        assert run_cli(command, application=app) == 0
+    capsys.readouterr()
+    assert coordinator.calls == 2
+
+
 def test_rerunning_the_same_search_keeps_finished_sources(tmp_path: Path, capsys) -> None:
     calls: list[DiscoveryRequest] = []
 

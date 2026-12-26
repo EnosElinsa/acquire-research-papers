@@ -21,6 +21,10 @@ The output directory is bound to one frozen selection before publisher contact. 
 
 The ledger is saved after every paper, so an interrupted run (Ctrl+C, a host timeout, a closed browser) resumes with the same command and output. Leftovers of the paper that was interrupted move to `.arp-interrupted/` instead of being deleted.
 
+Batch acquisition, list downloads and manual reconciliation share `.arp-acquisition/.arp-run.lock` in the output directory. If another writer is active, wait for it to finish before retrying. The operating system releases the lock when the process exits. Leave the file in place.
+
+A list download checks local delivery records before contacting a host. The PDF, BibTeX and provenance must belong to one delivery under the requested directory and match their recorded hashes. A verified local hit skips the host wait and remains usable during a pause. New network requests still observe the pause.
+
 ## Hosts, pacing, and pauses
 
 A batch contacts up to four publisher hosts at the same time (`--parallel-hosts N`; `1` restores one paper at a time), and each host still gets one paper at a time. Requests to one host are spaced; www.usenix.org gets 10 s between requests, as its robots.txt asks. A host is paused for the rest of the run after HTTP 429, three consecutive transient failures, or an institution login failure. IEEE papers of one run share a single dedicated browser, so an institutional login is reused.

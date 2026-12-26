@@ -2,6 +2,15 @@
 
 All notable changes to this project are recorded here, newest first. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0 a minor release can change behavior, so read its entry before updating. Every release is published with its wheel, skill ZIP, and `SHA256SUMS` on the [releases page](https://github.com/EnosElinsa/acquire-research-papers/releases).
 
+## 0.18.0 — 2026-12-26
+
+- Extend a research search with `discover research --brief wider.yaml --extend RUN`. Each follow-up records its parent, merges and reranks in-scope candidates, and retries failed requests without changing the original review. Search reports now flag empty results and preserve growth warnings across partial extensions.
+- Check frozen selections, full-text rows, actual PDF and Markdown files, and prior evidence audits before importing claim evidence. Reject duplicate claim IDs and simultaneous CLI writers to one research run. Preserve Unicode separators in JSON Lines records. Report changed research audits as stale and stop prompting for completed evidence reviews.
+- Serialize batch writers to the same directory, check frozen ledgers and manual imports, and keep atomic checkpoints with less repeated serialization. List downloads record `provenance_sha256`. Verified local deliveries skip host pacing and remain usable during a host pause.
+- Keep registry hashes together by delivery, including repeated downloads into different directories. Distinguish papers with the same title and year but different DOIs. Resolve DOI URL escapes consistently across list deduplication, provider routing, research seeds and cache lookup. Release SQLite connections on CLI exit.
+- Read job progress from the end of large logs, handle concurrent starts and exits, and recheck run inputs and outputs before reuse. Honor `--fresh` and distinguish relative paths used from different directories.
+- Index library provenance once per scan. Improve DOI, page, issue and article-number comparisons, avoid file-name collisions, and verify changes and backups before applying or rolling back a plan.
+
 ## 0.17.2 — 2026-12-26
 
 The v0.17.1 tag was a validation build only. This release includes all changes since 0.17.0.

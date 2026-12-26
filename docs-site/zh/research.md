@@ -47,9 +47,28 @@ Research mode 是明确分阶段、可恢复的流程，不是无人参与的一
 | `candidate_limit_reached` | 候选数达到上限，排名靠后的论文被截掉 | 检查排序或收窄 brief |
 | `provider_failures` | 某个检索或引用图来源失败 | 稍后重跑；该来源的结果缺失 |
 | `no_recent_work` / `no_earlier_work` | 没有候选落在检索范围内最近三年，或全部候选都在最近三年 | 补充当前或较早的术语和 venue |
+| `no_candidates` | 没有匹配的论文 | 评审前先检查范围、关键词和来源诊断 |
+| `graph_unavailable` | 没有可用的引用图来源 | 检查引用图来源配置 |
 | `stable_within_bounds` | 增长和上限类信号都没有出现 | 进入评审 |
 
-修改 brief 后，把发现阶段重跑到新目录。`stable_within_bounds` 只表示本次运行自身的查询和边界不再新增论文，不能把它报告为召回率，也不能当作不存在其他工作的证明。
+`stable_within_bounds` 只描述给定查询和限制下观察到的增长情况，无法据此估算召回率或排除其他相关工作。
+
+## 继续检索
+
+将原 brief 复制为 `wider.yaml`，补充同义词、旧术语或种子论文。保持 `research_question` 和 `question_type` 不变。
+
+```text
+arp discover research --brief wider.yaml --extend run-1 --output run-2
+arp review research --run run-2 --decisions run-2-decisions.jsonl
+```
+
+省略 `--output` 时，程序会在 `run-1/follow-ups/<id>/` 下创建快照。后续评审、获取和证据导入都使用返回的 `run_manifest` 所在目录。请为新快照中的**每篇候选论文**重新写评审决定。原运行的文件保持不变。
+
+程序先按新范围筛选旧候选，再合并新结果，重新排序并应用 `analysis.max_candidates` 上限。`follow_up` 记录保留、新增、超出范围及因排名被截掉的旧候选数（`dropped_by_limit`）。新论文排名靠前时，旧论文可能被挤出。仅缩小关键词范围仍会保留符合范围的旧候选。要完全替换检索或刷新所有来源，请去掉 `--extend`，在新目录从头运行。
+
+来源、范围、检索词或引用图方向以及请求深度一致时，程序复用成功请求，重试失败请求。候选为空或被截断时，下次会重新请求。缺少可核验请求历史的旧版运行只能提供候选。范围未变且某类检索没有新的有效观测时，会保留该类上次的增长提示。步骤统计只计算本轮执行的请求。
+
+请保留 PDF、解析后的 Markdown 和评审文件。证据导入会核对磁盘上的两份文件，并要求全文清单与选集逐篇对应。再次导入时还会检查证据清单和已验证的评审记录。如果解析缓存过期，请重新运行 `acquire research`，复核内容变化后再提交证据。
 
 ## 参考
 

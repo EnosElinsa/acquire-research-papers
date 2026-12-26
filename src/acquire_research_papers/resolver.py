@@ -13,7 +13,7 @@ from acquire_research_papers import __version__
 from acquire_research_papers.acquisition.base import AcquiredPair, SourceAdapter, SourceDocument
 from acquire_research_papers.acquisition.router import AdapterRouter, canonical_landing_url
 from acquire_research_papers.http import NetworkTransient, RateLimited
-from acquire_research_papers.models import normalize_doi
+from acquire_research_papers.models import DOI_HOSTS, doi_reference, normalize_doi
 
 
 class AmbiguousInput(ValueError):
@@ -32,7 +32,6 @@ class UnsupportedPublisher(AmbiguousInput):
 
 
 _DOI = re.compile(r"^10\.\d{4,9}/\S+$", re.IGNORECASE)
-_DOI_HOSTS = frozenset({"doi.org", "dx.doi.org", "www.doi.org"})
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 
 
@@ -96,7 +95,7 @@ class DoiRedirectResolver:
                 parsed = urlsplit(target)
                 if not location or parsed.scheme not in {"http", "https"} or not parsed.hostname:
                     raise AmbiguousInput("DOI resolver returned an unsafe redirect")
-                if parsed.hostname.casefold().rstrip(".") not in _DOI_HOSTS:
+                if parsed.hostname.casefold().rstrip(".") not in DOI_HOSTS:
                     return target
                 # A DOI alias redirects to another DOI; follow only DOI-resolver hops.
                 url = target
@@ -127,16 +126,17 @@ class Resolver:
 
     def _landing_url(self, value: str) -> str:
         candidate = value.strip()
-        parsed = urlsplit(candidate)
+        doi = doi_reference(candidate)
+        if doi:
+            return canonical_landing_url(self.doi_resolver.resolve(doi))
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError as exc:
+            raise AmbiguousInput("invalid paper URL") from exc
         if parsed.scheme in {"http", "https"} and parsed.hostname:
-            if parsed.hostname.casefold().rstrip(".") in _DOI_HOSTS:
-                return canonical_landing_url(
-                    self.doi_resolver.resolve(parsed.path.lstrip("/"))
-                )
+            if parsed.hostname.casefold().rstrip(".") in DOI_HOSTS:
+                raise AmbiguousInput("input is not a valid DOI")
             return canonical_landing_url(candidate)
-        normalized = normalize_doi(candidate)
-        if normalized and _DOI.fullmatch(normalized):
-            return canonical_landing_url(self.doi_resolver.resolve(normalized))
         raise AmbiguousInput(
             "title-only input requires canonical discovery before fetch; provide a DOI or official URL"
         )

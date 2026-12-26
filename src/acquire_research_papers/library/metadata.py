@@ -13,6 +13,7 @@ from urllib.parse import quote, urlsplit
 
 from bs4 import BeautifulSoup
 
+from acquire_research_papers.artifacts import atomic_write_bytes
 from acquire_research_papers.http import SafeHttpClient
 from acquire_research_papers.models import normalize_doi
 
@@ -54,10 +55,7 @@ def read_json(path: Path | str) -> Any:
 
 
 def write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    atomic_write_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 def date_parts(value: Any) -> str | None:
@@ -195,12 +193,20 @@ class OfficialMetadataClient:
                 client.close()
 
 
+def page_range_key(value: Any) -> str:
+    return re.sub(r"\s*[-\u2013\u2014]+\s*", "-", str(value).strip())
+
+
 def compare_publication(local: dict, official: dict | None) -> tuple[str, list[dict]]:
     if not official:
         return "unknown", []
     changes = []
-    for field in ("volume", "issue", "pages", "issue_date", "online_date"):
+    for field in ("volume", "issue", "pages", "article_number", "issue_date", "online_date"):
         old, new = local.get(field), official.get(field)
+        if field == "pages" and old and new:
+            # BibTeX page ranges conventionally use --. Keep the original report values.
+            if page_range_key(old) == page_range_key(new):
+                continue
         if old and new and str(old) != str(new):
             changes.append({"field": field, "local": old, "official": new})
     issue_year = str(official.get("issue_date") or "")[:4]
@@ -216,7 +222,7 @@ def compare_publication(local: dict, official: dict | None) -> tuple[str, list[d
     if changes:
         return ("possible_update" if official.get("evidence_kind") == "discovery_registry"
                 else "outdated"), changes
-    required = ("volume", "pages", "issue_date")
+    required = ("volume", "issue_date", "pages" if official.get("pages") else "article_number")
     if (official.get("evidence_kind") != "discovery_registry" and final and local_final
             and all(local.get(k) and official.get(k) for k in required)):
         return "current", []

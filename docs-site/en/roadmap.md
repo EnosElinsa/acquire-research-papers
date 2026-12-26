@@ -4,7 +4,7 @@ These are improvement priorities, not claims about current support.
 
 ## Near term
 
-1. **Act on research-search saturation.** Build on the saturation record with follow-up discovery that reuses a finished run, so broadening a brief or widening the graph adds to the same candidate set instead of starting a new directory.
+1. **Compare follow-up snapshots.** Show which papers entered or left the ranking and which search routes changed across several extensions.
 2. **Improve IEEE institution diagnostics.** Extend the current named-profile doctor with clearer first-use adaptation and live access diagnostics while keeping secrets private.
 3. **Productize ACM authorized access.** Design a dedicated visible, isolated, exact-host browser contract with the same fail-closed standards as IEEE; retain manual fallback when access or page shape is unknown.
 4. **Extend safe delta acquisition.** Build on the existing library import/update plans to bind new frozen selections while preserving verified files.

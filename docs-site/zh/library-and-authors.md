@@ -17,6 +17,10 @@ arp library apply --plan <plan.json> --rollback
 
 更新只暂存正式文件，导入和整理只生成带哈希计划；明确执行 apply 后才修改文件，并保留备份。原始 BibTeX 字节、BOM、编码和换行保持不变。`--metadata` 可供离线核验，`update --verify-only` 不获取文件。有界 `--watch` 只观察用户已下载的 ScienceDirect PDF/BIB，使用单一人工队列，绝不自动操作页面。详见[论文库参考](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/library-mode.md)。
 
+审计会区分期号和文章编号，并识别用不同横线表示的同一页码范围。如果本地文件在更新期间发生变化，请先复核标记出的文件对，再重新生成计划。
+
+请保留计划和论文库内的 `.arp-backups` 备份。执行前会检查全部来源和目标。回滚前会预检整份计划，发现后续编辑或备份损坏时会停止，避免覆盖改动。请处理报告中的冲突后再重试。
+
 ## 作者论文
 
 ```text

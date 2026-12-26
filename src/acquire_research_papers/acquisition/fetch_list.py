@@ -8,27 +8,36 @@ output are answered from the registry without contacting the publisher again.
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from acquire_research_papers.acquisition.corpus import _HostGuard, normalized_state
+from acquire_research_papers.acquisition.corpus import _HostGuard, _batch_lock, normalized_state
 from acquire_research_papers.acquisition.outcomes import failure_outcome
 from acquire_research_papers.acquisition.router import canonical_landing_url, doi_publisher_host
 from acquire_research_papers.artifacts import atomic_write_bytes, sha256_file
 from acquire_research_papers.delivery import DeliveryResult
-from acquire_research_papers.models import normalize_doi, normalize_paper_url
+from acquire_research_papers.models import DOI_HOSTS, doi_reference, normalize_paper_url
 
 LEDGER_FILE = "fetch-ledger.jsonl"
 MAX_INPUTS = 1000
-_DOI_HOSTS = frozenset({"doi.org", "dx.doi.org", "www.doi.org"})
+
+
+def _command_argument(value: str) -> str:
+    """Quote a suggested command argument for PowerShell or a POSIX shell."""
+    quoted = shlex.quote(value)
+    if os.name == "nt" and quoted != value:
+        return "'" + value.replace("'", "''") + "'"
+    return quoted
 
 
 def _key(value: str) -> str:
-    doi = normalize_doi(value)
-    if doi and doi.startswith("10."):
+    doi = doi_reference(value)
+    if doi:
         return f"doi:{doi}"
     # Paper IDs in the path or query can be case-sensitive (e.g. OpenReview).
     try:
@@ -67,13 +76,13 @@ def input_host(value: str) -> str:
     parsed = urlsplit(candidate)
     if parsed.scheme in {"http", "https"} and parsed.hostname:
         host = parsed.hostname.casefold().rstrip(".")
-        if host in _DOI_HOSTS:
-            return doi_publisher_host(parsed.path.lstrip("/")) or host
+        if host in DOI_HOSTS:
+            return doi_publisher_host(doi_reference(candidate)) or host
         try:
             return (urlsplit(canonical_landing_url(candidate)).hostname or host).casefold()
         except ValueError:
             return host
-    return doi_publisher_host(normalize_doi(candidate)) or "doi.org"
+    return doi_publisher_host(doi_reference(candidate)) or "doi.org"
 
 
 def _row(index: int, value: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
@@ -83,12 +92,12 @@ def _row(index: int, value: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
         "error_code": "" if state == "delivered" else str(outcome.get("error_code", "")),
         "message": " ".join(str(outcome.get("message") or "").split())[:500],
         "pdf": "", "bibtex": "", "provenance": "", "pdf_sha256": "", "bibtex_sha256": "",
+        "provenance_sha256": "",
     }
     if state == "delivered":
         for kind in ("pdf", "bibtex", "provenance"):
             row[kind] = str(outcome[kind])
-        row["pdf_sha256"] = sha256_file(Path(row["pdf"]))
-        row["bibtex_sha256"] = sha256_file(Path(row["bibtex"]))
+            row[f"{kind}_sha256"] = sha256_file(Path(row[kind]))
     return row
 
 
@@ -97,6 +106,7 @@ class FetchListWorkflow:
         self,
         *,
         fetch: Callable[[str, Path], DeliveryResult],
+        cached: Callable[[str, Path], Mapping[str, Path] | None] | None = None,
         min_host_interval_seconds: float = 0.0,
         host_intervals: Mapping[str, float] | None = None,
         transient_failure_limit: int = 3,
@@ -105,6 +115,7 @@ class FetchListWorkflow:
         progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.fetch = fetch
+        self.cached = cached
         self.min_host_interval_seconds = min_host_interval_seconds
         self.host_intervals = dict(host_intervals or {})
         self.transient_failure_limit = transient_failure_limit
@@ -113,7 +124,10 @@ class FetchListWorkflow:
         self._progress = progress or (lambda event: None)
 
     def run(self, inputs: list[str], output: Path, *, command: str = "arp") -> dict[str, Any]:
-        output.mkdir(parents=True, exist_ok=True)
+        with _batch_lock(output):
+            return self._fetch_all(inputs, output, command)
+
+    def _fetch_all(self, inputs: list[str], output: Path, command: str) -> dict[str, Any]:
         ledger_path = output / LEDGER_FILE
         guard = _HostGuard(
             min_interval_seconds=self.min_host_interval_seconds,
@@ -127,52 +141,64 @@ class FetchListWorkflow:
         ledger = bytearray()
 
         total = len(inputs)
-        for index, value in enumerate(inputs, start=1):
+
+        def acquire(index: int, value: str) -> Mapping[str, Any]:
             try:
                 host = input_host(value)
-                paused = guard.paused(host)
             except ValueError:
-                paused = {"error_code": "contract_error", "message": "invalid input URL"}
-            if paused is not None:
-                outcome: Mapping[str, Any] = paused
-            else:
+                return {"error_code": "contract_error", "message": "invalid input URL"}
+            # A cache hit never consumes publisher quota or resets its failure streak.
+            started = {"event": "paper_started", "index": index, "total": total, "input": value}
+            if self.cached is not None:
                 try:
-                    guard.wait(host)
-                    self._progress({"event": "paper_started", "index": index, "total": total,
-                                    "input": value})
-                    try:
-                        result = self.fetch(value, output)
-                        outcome = {"status": "delivered", "pdf": result.pdf,
-                                   "bibtex": result.bibtex, "provenance": result.provenance}
-                    except Exception as exc:  # one shared classification; see outcomes
-                        # Keeps the internal pause hint for the guard; rows copy only the
-                        # public error code and message.
-                        outcome = failure_outcome(exc)
-                except KeyboardInterrupt:
-                    # Ctrl+C or job stop: keep what is finished and say where the list stopped.
-                    interrupted = True
-                    break
-                guard.record(host, outcome)
+                    cached = self.cached(value, output)
+                except Exception as exc:
+                    return failure_outcome(exc)
+                if cached is not None:
+                    self._progress({**started, "cached": True})
+                    return {**cached, "status": "delivered"}
+            paused = guard.paused(host)
+            if paused is not None:
+                return paused
+            guard.wait(host)
+            self._progress(started)
             try:
-                row = _row(index, value, outcome)
-            except OSError:
-                # A concurrent move or unreadable file invalidates just this delivery.
-                row = _row(index, value, {"error_code": "contract_error",
-                                          "message": "cannot verify delivered files"})
-            rows.append(row)
-            ledger.extend((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode())
-            atomic_write_bytes(ledger_path, bytes(ledger))
-            self._progress({"event": "paper_finished", "index": index, "total": total,
-                            "state": row["state"], "error_code": row["error_code"]})
+                result = self.fetch(value, output)
+                outcome = {"status": "delivered", "pdf": result.pdf,
+                           "bibtex": result.bibtex, "provenance": result.provenance}
+            except Exception as exc:
+                # Keep internal pause hints for the guard. Rows only expose public fields.
+                outcome = failure_outcome(exc)
+            guard.record(host, outcome)
+            return outcome
+
+        try:
+            for index, value in enumerate(inputs, start=1):
+                outcome = acquire(index, value)
+                try:
+                    row = _row(index, value, outcome)
+                except OSError:
+                    # A concurrent move or unreadable file invalidates just this delivery.
+                    row = _row(index, value, {"error_code": "contract_error",
+                                              "message": "cannot verify delivered files"})
+                ledger.extend((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode())
+                atomic_write_bytes(ledger_path, bytes(ledger))
+                rows.append(row)
+                self._progress({"event": "paper_finished", "index": index, "total": total,
+                                "state": row["state"], "error_code": row["error_code"]})
+        except KeyboardInterrupt:
+            # Stop during a request, verification, checkpoint or progress notification.
+            interrupted = True
         not_attempted = inputs[len(rows):]
         if not rows and not ledger_path.exists():
             atomic_write_bytes(ledger_path, b"")
         counts = {state: sum(row["state"] == state for row in rows)
                   for state in ("delivered", "manual_required", "retryable", "contract_error")}
-        quoted_output = f'"{output}"' if " " in str(output) else str(output)
+        quoted_output = _command_argument(str(output))
         next_actions: list[dict[str, Any]] = [
             {"action": "manual-fetch", "input": row["input"], "reason": row["error_code"],
-             "command": f"{command} manual-fetch --input {row['input']} --output {quoted_output}"}
+             "command": f"{command} manual-fetch --input {_command_argument(row['input'])} "
+                        f"--output {quoted_output}"}
             for row in rows if row["state"] == "manual_required"
         ]
         if counts["retryable"] or not_attempted:

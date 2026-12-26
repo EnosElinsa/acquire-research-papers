@@ -1,0 +1,56 @@
+"""Immutable inputs for a follow-up discovery. Review decisions never carry over."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from acquire_research_papers.artifacts import sha256_bytes
+from acquire_research_papers.discovery.contracts import CandidateMetadata
+from acquire_research_papers.research.state import canonical_json, load_candidate_packets, read_run_manifest
+
+
+def request_id(*parts: object) -> str:
+    """Bind work to its provider, scope, query or graph direction, and requested depth."""
+    return sha256_bytes(canonical_json(parts))
+
+
+@dataclass(frozen=True)
+class PriorDiscovery:
+    candidates: tuple[CandidateMetadata, ...]
+    completed: frozenset[str]
+    brief_hash: str
+    candidates_hash: str
+    saturation: dict[str, Any] | None
+
+    @classmethod
+    def load(cls, root: Path, brief: dict[str, Any]) -> PriorDiscovery:
+        manifest = read_run_manifest(root)
+        previous = manifest["brief"]
+        for key in ("question_type", "research_question"):
+            if previous.get(key) != brief.get(key):
+                raise ValueError(f"follow-up requires the same {key}")
+        packets = load_candidate_packets(root / manifest["candidates_file"])
+        if len(packets) != manifest.get("candidate_count"):
+            raise ValueError("research candidate count mismatch")
+        # Old runs have no verified request history. Keep their candidates but repeat
+        # the calls. Truncated runs likewise cannot vouch for the discarded results.
+        completed: frozenset[str] = frozenset()
+        if "citation_graph_sha256" in manifest:
+            graph = json.loads((root / "citation-graph.json").read_text(encoding="utf-8"))
+            if not isinstance(graph, dict):
+                raise ValueError("invalid research graph")
+            calls = graph.get("completed_requests", [])
+            if not isinstance(calls, list) or not all(isinstance(k, str) for k in calls):
+                raise ValueError("invalid research request history")
+            completed = frozenset(calls)
+        saturation = None
+        if "search_saturation_sha256" in manifest and (
+            brief.get("scope", {}) == previous.get("scope", {})
+        ):
+            saturation = json.loads((root / "search-saturation.json").read_text(encoding="utf-8"))
+            if not isinstance(saturation, dict):
+                raise ValueError("invalid search saturation record")
+        return cls(tuple(CandidateMetadata.from_dict(p["candidate"]) for p in packets),
+                   completed, manifest["brief_sha256"], manifest["candidates_sha256"], saturation)
