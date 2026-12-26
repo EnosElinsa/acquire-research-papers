@@ -95,10 +95,11 @@ def _unchanged(references: Sequence[Mapping], hashes: dict[Path, str] | None = N
         return False
 
 
-def _outputs_match(step: Mapping, hashes: dict[Path, str] | None = None) -> bool:
+def _outputs_match(step: Mapping, hashes: dict[Path, str] | None = None,
+                   *, required: Sequence[Path] = ()) -> bool:
     """A result is reusable only with a matching reference for each reported output."""
     result = step.get("result")
-    if not isinstance(result, dict) or result.get("status", "complete") != "complete":
+    if not isinstance(result, dict) or result.get("status", "complete") != step["status"]:
         return False
     outputs = result.get("outputs", [])
     artifacts = step["artifacts"]
@@ -108,6 +109,10 @@ def _outputs_match(step: Mapping, hashes: dict[Path, str] | None = None) -> bool
         for path, artifact in zip(outputs, artifacts, strict=True):
             if not isinstance(path, str) or Path(path).resolve() != Path(artifact["path"]):
                 return False
+        if required and not {path.resolve() for path in required}.issubset(
+            Path(artifact["path"]) for artifact in artifacts
+        ):
+            return False
     except (OSError, RuntimeError, ValueError):
         return False
     return _unchanged(artifacts, hashes)
@@ -170,6 +175,13 @@ class RunContext:
         atomic_write_bytes(self.path, (json.dumps(sanitize_artifact_value(state),
                             ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8"))
 
+    def tracked_paths(self) -> Iterator[Path]:
+        """Inputs and artifacts a status report must leave untouched."""
+        for step in self._load()["steps"].values():
+            for group in ("inputs", "artifacts"):
+                for item in step[group]:
+                    yield Path(item["path"])
+
     def status(self) -> dict:
         state = self._load()
         lock = lock_state(self.root)
@@ -178,7 +190,7 @@ class RunContext:
         # for this report only, never across separate status or execute calls.
         hashes: dict[Path, str] = {}
         for name, step in state["steps"].items():
-            if step["status"] == "complete":
+            if step["status"] in {"complete", "partial"}:
                 input_changed = not _unchanged(step["inputs"], hashes)
                 output_changed = not _outputs_match(step, hashes)
                 if input_changed or output_changed:
@@ -197,17 +209,24 @@ class RunContext:
         return {**state, "run": str(self.root), "lock": lock, "next_actions": actions}
 
     def execute(self, name: str, *, inputs: Sequence[Path], parameters: Mapping,
-                operation: Callable[[], dict], reuse: bool = True) -> dict:
+                operation: Callable[[], dict], reuse: bool = True,
+                required_outputs: Sequence[Path] = (),
+                resume_partial: Callable[[], dict] | None = None) -> dict:
+        """Only let a caller resume partial work from verified outputs under this run lock."""
         with self.lock():
             state = self._load()
             references = [artifact_reference(path) for path in inputs]
             fingerprint = content_hash({"inputs": references, "parameters": parameters})
             previous = state["steps"].get(name, {})
-            if (reuse and previous.get("status") == "complete"
+            resumable = resume_partial is not None and previous.get("status") == "partial"
+            if (reuse and (previous.get("status") == "complete" or resumable)
                     and previous.get("input_sha256") == fingerprint
                     and previous["inputs"] == references
-                    and _outputs_match(previous)):
-                return {**previous["result"], "reused": True}
+                    and _outputs_match(previous, required=required_outputs)):
+                if previous["status"] == "complete":
+                    return {**previous["result"], "reused": True}
+                assert resume_partial is not None
+                operation = resume_partial
             step: dict[str, Any] = {"status": "running", "input_sha256": fingerprint,
                                     "inputs": references, "artifacts": [], "next_actions": []}
             state["steps"][name] = step

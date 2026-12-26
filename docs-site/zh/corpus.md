@@ -30,7 +30,9 @@ venue 预设让规范可以只写简称，例如 `name: INFOCOM` 或 `name: IEEE
 
 评审完成后，[自动获取](acquisition.md)只交付冻结选集。完整的 Agent 契约见 [skill 的 corpus 参考](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/corpus-mode.md)。
 
-开发版中，未指定期刊或会议的论文集需要可用的检索来源。用 `arp config setup openalex` 或 `arp config setup semantic_scholar` 配置其中一个，再在原目录重跑。部分关键词失败时，只会重试未完成的查询。旧断点如果只按来源记录部分成功，可能会将该来源的查询重新执行一次。
+开发版中，未指定期刊或会议的论文集需要可用的检索来源。用 `arp config setup openalex` 或 `arp config setup semantic_scholar` 配置其中一个，再在原目录重跑。部分关键词失败时，重跑会重试未完成的查询，保留已完成的年份。按 DOI 补全摘要失败不会清除已完成的检索记录。补全时检索来源暂时不可用，也能沿用这些记录。
+
+如果来源返回的论文身份信息冲突，程序会保留正常记录。由于每篇论文没有单独标明来自哪条查询，续跑时可能重试该来源的整批查询。旧断点如果只按来源记录部分成功，可能会将该来源的查询重新执行一次。
 
 ## 按主题找几篇综述
 

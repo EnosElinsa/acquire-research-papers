@@ -82,7 +82,7 @@ Give at least two consecutive snapshots of the same question, oldest first. Use 
 arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.json
 ```
 
-Comparison reads local discovery files only. The optional result file must be outside all input directories. The command prints JSON. Each entry in `steps` describes one transition, so a paper that leaves in round two and returns in round three appears in both transitions.
+By default, comparison reads only local discovery files. The optional result file must be outside all input directories. The command prints JSON. Each entry in `steps` describes one transition, so a paper that leaves in round two and returns in round three appears in both transitions.
 
 - Read `counts` first. `added` and `removed` count candidate IDs entering or leaving the saved ranking. A removal can reflect `outside_scope` or `dropped_by_limit`. A newly assigned DOI can change an ID. If a previous record falls outside the new scope and fresh metadata brings back the same DOI, `follow_up` counts a filtered record and an addition. Comparison counts one retained ID.
 - For retained papers, inspect `changed` for one-based `before_rank` and `after_rank`, changed metadata fields, added or removed sources, keyword queries and graph paths. Counts for these changes overlap. A move from rank 5 to 2 with a new query counts once in `reranked` and once in `routes_changed`.
@@ -95,6 +95,21 @@ New extensions bind the parent's brief, candidates and available discovery file 
 In a development checkout, read `query_trends.queries` in the same comparison. For each exact query, compare `rounds_with_new` with `measured_rounds`. For example, 2 out of 3 means the query added a paper in two measured rounds. Inspect `rounds` for search depth, failures and reused requests. Run numbers start at 1 in command order.
 
 Discovery saves `query_activity` in `search-saturation.json`. Within a round, `new` credits the first query that introduced a paper, before ranking and truncation. The sum across rounds can count a paper twice if it leaves and returns. A genuine empty response counts as zero. Only `complete` and `partial` rounds contribute to the totals. Treat partial results with caution. A `failed`, `reused` or `unavailable` round gives no evidence of saturation. If `measured_rounds` is zero, there is no measurement. Older snapshots without these records appear in `unmeasured_runs`.
+
+### Which new papers made the selection? (Unreleased)
+
+In the development build, add `--include-review` to verify each snapshot's local decisions and count the outcomes. The comparison omits reviewer names and reasons.
+
+```text
+arp compare research --run run-1 --run run-2 --include-review --result-file impact.json
+```
+
+- Start with `review_trends.runs`. Each run is `unreviewed`, `partial` or `frozen`. Check `included`, `excluded` and `pending`. Only a frozen selection has a `selected` count. It says nothing about download success.
+- Open a query's `rounds[].review`. If `new` is 5, `ranked` is 3 and `selected` is 1, two papers fell below the ranking cutoff and one of the three retained papers entered the final selection. Each new paper counts for the first query that found it. Papers found only through citations count toward run totals only.
+- A query's `selected` total sums only its `frozen_rounds` with usable measurements and saved `ranked_new_ids`. It is `null` when none qualify. Failed, unavailable or fully reused searches have `review: null`. Older runs without paper-to-query links appear in `unattributed_runs`. Query order, scope and ranking limits affect these numbers. They cannot establish recall or explain what caused a selection change.
+- When both adjacent selections are frozen, `steps[].selection_changes` counts retained, added and removed IDs. If `added` is 3 and `added_from_new_candidates` is 1, two additions were already candidates in the previous round. The entire field is `null` if either selection is unfinished.
+
+Keep input decisions in a separate file. A resumed review verifies the saved decisions, brief and candidate snapshot against available hashes. Repeating a frozen review with identical decisions leaves it unchanged. If a frozen file is missing or inconsistent, restore the complete snapshot or review a new run. The CLI attempts to restore the previous review on a write error. Keep backups for power loss or persistent storage failures.
 
 ## Reference
 

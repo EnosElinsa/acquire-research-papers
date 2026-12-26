@@ -24,6 +24,7 @@ from acquire_research_papers.research.evidence import EvidenceRecord
 from acquire_research_papers.research.followup import PriorDiscovery, request_id
 from acquire_research_papers.research.planner import ResearchPlan, ResearchPlanner
 from acquire_research_papers.research.saturation import StepYield, assess
+from acquire_research_papers.research.state import research_candidate_id
 
 
 _ISSN = re.compile(r"\d{4}-\d{3}[\dXx]")
@@ -535,6 +536,16 @@ class ResearchDiscoverer:
             scope_years=[int(year) for year in scope_years]
             if isinstance(scope_years, (list, tuple)) else (),
         )
+        # Query results merge in plan order, before graph expansion. Only the
+        # first query for a newly discovered paper gets credit, and only saved
+        # candidates have IDs that can ever be bound to a review.
+        ranked_by_route: dict[str, list[str]] = {row["route_id"]: [] for row in query_activity}
+        for candidate in candidates:
+            key = candidate_identity(candidate)
+            if key not in inherited and query_routes.get(key):
+                ranked_by_route[query_routes[key][0]].append(research_candidate_id(candidate))
+        for row in query_activity:
+            row["ranked_new_ids"] = ranked_by_route[row["route_id"]]
         saturation["query_activity"] = query_activity
         follow_up = None
         if prior:

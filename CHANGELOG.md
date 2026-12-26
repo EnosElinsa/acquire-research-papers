@@ -4,6 +4,11 @@ All notable changes to this project are recorded here, newest first. Versions fo
 
 ## Unreleased
 
+- Add `arp compare research --include-review` to trace first query hits through ranking and review. Report changes between frozen selections and keep missing measurements separate from zero results.
+- Verify partial research reviews before resuming. Keep frozen decisions read-only, detect missing selections and attempt to restore the previous review on write failure.
+- Preserve completed keywords and venue years across enrichment errors and provider outages. Retry ambiguous query batches and reject inconsistent checkpoints.
+- Check indirect inputs before writing CLI results. Verify partial candidate searches against `--run` records before reuse and detect changed files in `run status`.
+
 - Apply venue and ISSN limits to merged candidate results and refresh old scoped searches once. Resume incomplete corpus keyword searches per query and report when a topic-only corpus needs a search provider.
 - Compare per-query contributions across research snapshots. Separate successful empty searches from partial results, failures, reused requests and missing measurements in older runs.
 - Check corpus checkpoints before reuse, protect reviews from rediscovery and share a writer lock across discovery and review. Retry incomplete venue pages and ignore DOI enrichment results from outside the requested batch.

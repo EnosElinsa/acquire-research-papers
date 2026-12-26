@@ -82,7 +82,7 @@ CLI 支持比较同一研究问题的多轮检索。按时间从早到晚传入�
 arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.json
 ```
 
-命令只读取本地发现阶段的文件，输出 JSON。可选的 `--result-file` 必须位于所有输入目录之外。`steps` 中每项对应相邻两轮。论文如果第二轮跌出、第三轮回归，两次变化都会保留。
+命令默认只读取本地发现阶段的文件，输出 JSON。可选的 `--result-file` 必须位于所有输入目录之外。`steps` 中每项对应相邻两轮。论文如果第二轮跌出、第三轮回归，两次变化都会保留。
 
 - 先看 `counts`。`added` 和 `removed` 按候选 ID 统计进出排名的论文。`outside_scope` 表示超出筛选范围，`dropped_by_limit` 表示受候选数量上限影响。补充 DOI 后论文的候选 ID 可能变化。如果旧记录已超出范围，但同一 DOI 的新记录重新入选，`follow_up` 会分别统计一次过滤和一次新增，比较时按 ID 计为保留。
 - `changed` 列出保留论文的前后排名、变化的元数据字段、来源、查询词和引用图路径。排名从 1 开始，各类变化可以重叠。比如一篇论文由第 5 名升到第 2 名且新增一条查询路径，`reranked` 和 `routes_changed` 各计一次。
@@ -95,6 +95,21 @@ arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.j
 在同一份比较结果中查看 `query_trends.queries`。每条查询按原文分别统计。例如，`measured_rounds` 为 3、`rounds_with_new` 为 2，表示有实测数据的三轮中有两轮带来了新论文。展开 `rounds` 核对检索深度、失败和复用的请求数。轮次按命令行顺序从 1 开始。
 
 发现阶段在 `search-saturation.json` 中记录 `query_activity`。每轮在排名截断前去重，论文计入本轮最先发现它的查询的 `new`。一篇论文退出后重新出现，跨轮相加时可能被重复统计。正常的空结果计为零。汇总只计入完整成功的 `complete` 和部分成功的 `partial` 轮次，解读时要考虑缺失来源。失败的 `failed`、全部复用的 `reused` 和没有可用来源的 `unavailable` 都不能证明已搜尽。`measured_rounds` 为零表示尚无实测数据。缺少记录的旧快照列在 `unmeasured_runs`。
+
+### 新发现的论文有多少最终入选（开发版，尚未发布）
+
+加上 `--include-review` 后，命令会核验每轮的本地评审记录并汇总结果。报告不包含评审人和评审理由。
+
+```text
+arp compare research --run run-1 --run run-2 --include-review --result-file impact.json
+```
+
+- 先看 `review_trends.runs`。每轮分为未评审（`unreviewed`）、部分评审（`partial`）和已冻结（`frozen`）。`included`、`excluded`、`pending` 分别表示已纳入、已排除和待评审的数量。选集冻结后才有 `selected` 数值，入选不代表下载成功。
+- 展开某条查询的 `rounds[].review`。例如 `new` 为 5、`ranked` 为 3、`selected` 为 1，表示两篇因排名上限被截掉，保留的三篇中有一篇最终入选。每篇新论文只记到本轮最先发现它的查询。仅靠引文扩展发现的论文只计入整轮统计。
+- 每条查询的 `selected` 只汇总可测量、有 `ranked_new_ids` 记录且已冻结的轮次（`frozen_rounds`）。没有符合条件的轮次时，结果为 `null`。查询失败、来源不可用或全部复用时，`review` 为 `null`。旧快照若缺少论文与查询的对应记录，会列在 `unattributed_runs`。查询顺序、检索范围和排名上限都会影响统计，不能据此推断召回率或因果关系。
+- 相邻两轮均已冻结时，`steps[].selection_changes` 按 ID 统计保留、新增和移除的论文。比如 `added` 为 3、`added_from_new_candidates` 为 1，说明新增入选的三篇中有两篇上轮就已进入候选。任一轮尚未冻结时，此字段为 `null`。
+
+请将评审输入保存在独立文件中。续审时会用已有哈希核验评审记录、研究问题和候选快照。选集冻结后，重复提交相同决定不会改写文件。冻结文件缺失或不一致时，请恢复整套快照，或在新运行中重新评审。写入报错时程序会尝试恢复上次评审。断电或存储持续故障仍需依靠备份。
 
 ## 参考
 

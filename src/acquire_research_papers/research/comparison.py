@@ -14,15 +14,44 @@ from acquire_research_papers.research.workflow import ResearchDiscoverer
 
 
 @dataclass(frozen=True)
+class Review:
+    status: str
+    included: set[str]
+    excluded: set[str]
+
+    @classmethod
+    def load(cls, root: Path, manifest: dict[str, Any],
+             packets: tuple[dict[str, Any], ...]) -> Review:
+        from acquire_research_papers.research.review import load_review_decisions
+
+        decisions = load_review_decisions(root, manifest, packets)
+        if decisions is None:
+            return cls("unreviewed", set(), set())
+        return cls("frozen" if manifest.get("selection_manifest") else "partial",
+                   {key for key, row in decisions.items() if row["decision"] == "include"},
+                   {key for key, row in decisions.items() if row["decision"] == "exclude"})
+
+    def counts(self, ids: set[str]) -> dict[str, int | None]:
+        included = len(ids & self.included)
+        excluded = len(ids & self.excluded)
+        return {"included": included, "excluded": excluded,
+                "pending": len(ids) - included - excluded,
+                "selected": included if self.status == "frozen" else None}
+
+
+@dataclass(frozen=True)
 class Snapshot:
     root: Path
     manifest: dict[str, Any]
     papers: dict[str, dict[str, Any]]
     signals: list[str] | None
     activity: list[dict[str, Any]] | None
+    review: Review | None
+    attributed: bool
 
     @classmethod
-    def load(cls, root: Path, queries: dict[str, str]) -> Snapshot:
+    def load(cls, root: Path, queries: dict[str, str], *, include_review: bool,
+             previous: Snapshot | None) -> Snapshot:
         manifest = read_run_manifest(root)
         brief = manifest["brief"]
         for key in ("question_type", "research_question"):
@@ -48,8 +77,11 @@ class Snapshot:
                 route = request_id("route", item["query"])
                 queries[route] = item["query"]
                 routes.append(route)
+        papers = {p["candidate_id"]: p["candidate"] for p in packets}
+        review = Review.load(root, manifest, packets) if include_review else None
         signals = None
         activity = None
+        attributed = False
         if "search_saturation_sha256" in manifest:
             record = json.loads((root / "search-saturation.json").read_text(encoding="utf8"))
             if not isinstance(record, dict) or record.get("follow_up") != manifest.get("follow_up"):
@@ -59,8 +91,10 @@ class Snapshot:
                 raise ValueError("invalid search saturation signals")
             if "query_activity" in record:
                 activity = _activity(record["query_activity"], routes)
-        return cls(root, manifest, {p["candidate_id"]: p["candidate"] for p in packets},
-                   signals, activity)
+                if review is not None:
+                    attributed = _attribute(record["query_activity"], activity, papers, review,
+                                            manifest, previous)
+        return cls(root, manifest, papers, signals, activity, review, attributed)
 
 
 def _activity(rows: object, routes: list[str]) -> list[dict[str, Any]]:
@@ -98,6 +132,59 @@ def _activity(rows: object, routes: list[str]) -> list[dict[str, Any]]:
     return checked
 
 
+def _attribute(
+    raw: list[dict[str, Any]], activity: list[dict[str, Any]],
+    papers: dict[str, dict[str, Any]], review: Review,
+    manifest: dict[str, Any], previous: Snapshot | None,
+) -> bool:
+    """Join only saved first hits to this snapshot's own decisions, never a parent's."""
+    for entry in activity:
+        entry["review"] = None
+    if not any("ranked_new_ids" in row for row in raw):
+        return False  # Early query logs measured yield but did not bind papers to queries.
+    error = "invalid research review attribution"
+    inherited: set[str] = set()
+    if previous is not None:
+        scope = manifest["brief"].get("scope", {})
+        inherited = {key for key, paper in previous.papers.items()
+                     if ResearchDiscoverer.in_scope(CandidateMetadata.from_dict(paper), scope)}
+    credited: set[str] = set()
+    for row, entry in zip(raw, activity, strict=True):
+        ids = row.get("ranked_new_ids")
+        if (not isinstance(ids, list) or len(ids) > (entry["new"] or 0)
+                or not all(isinstance(key, str) for key in ids)):
+            raise ValueError(error)
+        for key in ids:
+            if key in credited or key in inherited or key not in papers:
+                raise ValueError(error)
+            provenance = papers[key].get("provenance")
+            routes = provenance.get("query_routes") if isinstance(provenance, dict) else None
+            if not isinstance(routes, list) or not routes or routes[0] != entry["route_id"]:
+                raise ValueError(error)
+            credited.add(key)
+        if entry["status"] in {"complete", "partial"}:
+            entry["review"] = {"ranked": len(ids), "dropped_by_limit": entry["new"] - len(ids),
+                               **review.counts(set(ids))}
+    # If the first snapshot is itself an extension, its parent may not be available.
+    if previous is not None or "follow_up" not in manifest:
+        for key, paper in papers.items():
+            if key not in inherited and key not in credited and any(
+                route[0] == "query" for route in _routes(paper)
+            ):
+                raise ValueError(error)
+    return True
+
+
+def _selection_changes(before: Snapshot, after: Snapshot) -> dict[str, int] | None:
+    if before.review is None or after.review is None:
+        return None
+    if before.review.status != "frozen" or after.review.status != "frozen":
+        return None
+    old, new = before.review.included, after.review.included
+    return {"retained": len(old & new), "added": len(new - old), "removed": len(old - new),
+            "added_from_new_candidates": len(new - before.papers.keys())}
+
+
 def _query_trends(
     runs: list[list[dict[str, Any]] | None], queries: dict[str, str],
 ) -> dict[str, Any]:
@@ -114,6 +201,13 @@ def _query_trends(
                 "route_id": key, "query": queries[key], "measured_rounds": 0,
                 "rounds_with_new": 0, "new": 0, "rounds": [],
             })
+            if "review" in entry:
+                row.setdefault("frozen_rounds", 0)
+                row.setdefault("selected", None)
+                review = entry["review"]
+                if review is not None and review["selected"] is not None:
+                    row["frozen_rounds"] += 1
+                    row["selected"] = (row["selected"] or 0) + review["selected"]
             row["rounds"].append({"run": index, **{k: v for k, v in entry.items()
                                                    if k != "route_id"}})
             if entry["status"] in {"complete", "partial"}:
@@ -253,7 +347,7 @@ def _step(before: Snapshot, after: Snapshot, queries: dict[str, str]) -> dict[st
     }
 
 
-def compare_research(roots: Sequence[Path]) -> dict[str, Any]:
+def compare_research(roots: Sequence[Path], *, include_review: bool = False) -> dict[str, Any]:
     if len(roots) < 2:
         raise ValueError("compare research requires at least two --run directories")
     queries: dict[str, str] = {}
@@ -261,17 +355,31 @@ def compare_research(roots: Sequence[Path]) -> dict[str, Any]:
     seen: set[tuple[int, int] | Path] = set()
     previous = None
     activity = []
-    for root in roots:
+    reviews = []
+    unattributed = []
+    for index, root in enumerate(roots, 1):
         root = root.resolve()
         info = root.stat()
         identity = (info.st_dev, info.st_ino) if info.st_ino else root
         if identity in seen:
             raise ValueError("each --run must name a different snapshot")
         seen.add(identity)
-        current = Snapshot.load(root, queries)
+        current = Snapshot.load(root, queries, include_review=include_review, previous=previous)
         activity.append(current.activity)
+        if current.review is not None:
+            reviews.append({"run": index, "status": current.review.status,
+                            "candidates": len(current.papers),
+                            **current.review.counts(set(current.papers))})
+            if not current.attributed:
+                unattributed.append(index)
         if previous is not None:
-            steps.append(_step(previous, current, queries))
+            step = _step(previous, current, queries)
+            if include_review:
+                step["selection_changes"] = _selection_changes(previous, current)
+            steps.append(step)
         previous = current
-    return sanitize_artifact_value({"schema_version": 1, "status": "compared", "steps": steps,
-                                    "query_trends": _query_trends(activity, queries)})
+    result: dict[str, Any] = {"schema_version": 1, "status": "compared", "steps": steps,
+                              "query_trends": _query_trends(activity, queries)}
+    if include_review:
+        result["review_trends"] = {"runs": reviews, "unattributed_runs": unattributed}
+    return sanitize_artifact_value(result)

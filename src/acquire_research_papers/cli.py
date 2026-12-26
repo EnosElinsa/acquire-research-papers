@@ -146,7 +146,9 @@ def _inside_research_run(target: Path, roots: Sequence[Path]) -> bool:
     return False
 
 
-def _check_result_file(args: argparse.Namespace, target: Path) -> None:
+def _check_result_file(
+    args: argparse.Namespace, target: Path, application: Application | None = None,
+) -> None:
     """Check even error-output paths before starting a job or touching its inputs."""
     from acquire_research_papers import jobs
     from acquire_research_papers.acquisition.fetch_list import LEDGER_FILE
@@ -167,12 +169,44 @@ def _check_result_file(args: argparse.Namespace, target: Path) -> None:
         protect(Path(args.input), "--input")
     run = getattr(args, "run", None)
     if isinstance(run, Path):
-        protect(RunContext(run).path, "run-context.json")
+        context = RunContext(run)
+        protect(context.path, "run-context.json")
         protect(run / LOCK_FILE, "the run lock")
+        if args.command == "run":
+            if context.path.exists():
+                for tracked in context.tracked_paths():
+                    protect(tracked, "a tracked run file")
+            elif _inside_research_run(target, [run]):
+                raise ValueError("--result-file must stay outside the legacy run directory")
         if args.command == "selection":
             for name in ("selection-manifest.json", "selected-papers.jsonl"):
                 protect(run / name, "the frozen selection")
-    paths = AppPaths.default()
+    paths = application.paths if application is not None else AppPaths.default()
+    if args.command == "parse":
+        cache = getattr(getattr(application, "mineru_cache", None), "root", paths.cache)
+        if _inside_research_run(target, [cache]):
+            raise ValueError("--result-file must stay outside the parser cache")
+    if args.command == "evidence" and args.evidence_mode == "validate":
+        from acquire_research_papers.capability_cli import evidence_inputs
+
+        try:
+            documents = evidence_inputs(args.parse_result)
+        except (OSError, ValueError):
+            # Leave input diagnostics to dispatch so a separate error report still works.
+            documents = ()
+        for document in documents:
+            protect(document, "a parsed document")
+    selection = getattr(args, "selection", None)
+    if isinstance(selection, Path):
+        parent = selection.resolve().parent
+        protect(parent / "selected-papers.jsonl", "the frozen selection")
+        try:
+            manifest = json.loads(selection.read_bytes())
+        except (OSError, ValueError):
+            manifest = None
+        selected = manifest.get("selected_file") if isinstance(manifest, dict) else None
+        if isinstance(selected, str) and selected:
+            protect(parent / selected.replace("\\", "/"), "the frozen selection")
     protect(paths.config_paths.settings, "config.toml")
     protect(paths.config_paths.env_file, "the API environment file")
     env_file = args.env_file or os.environ.get("ARP_ENV_FILE")
@@ -1405,7 +1439,7 @@ def _run_cli(
         try:
             target = args.result_file.resolve()
             # Even an error is emitted to this path. Validate before binding it.
-            _check_result_file(args, target)
+            _check_result_file(args, target, application)
         except (OSError, RuntimeError, ValueError) as exc:
             _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
             return 64

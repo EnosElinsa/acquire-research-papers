@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 import io
 import json
 import math
+import os
 from pathlib import Path
 
 from acquire_research_papers.artifacts import atomic_write_bytes, sanitize_artifact_value, sha256_file
@@ -26,8 +27,8 @@ from acquire_research_papers.discovery.venue_presets import apply_presets, find_
 from acquire_research_papers.mineru import (
     MineruCache, MineruCliRunner, MineruExtractionError, MineruRateLimited,
 )
-from acquire_research_papers.paths import ensure_outside_repository
-from acquire_research_papers.run_context import RunContext, content_hash
+from acquire_research_papers.paths import ensure_outside_repository, resolve_path
+from acquire_research_papers.run_context import LOCK_FILE, RunContext, content_hash
 
 
 def _output_options(command):
@@ -129,6 +130,8 @@ def register(subparsers, *, discover_modes, review_modes, evidence_modes, acquir
     compare = subparsers.add_parser("compare", help="compare saved research snapshots offline")
     modes = compare.add_subparsers(dest="compare_mode", required=True)
     research = modes.add_parser("research", help="compare consecutive --extend snapshots")
+    research.add_argument("--include-review", action="store_true",
+                          help="verify reviews and compare query contributions to frozen selections")
     research.add_argument("--run", type=Path, dest="runs", action="append", required=True,
                           metavar="RUN", help="repeat for each snapshot, oldest first (at least two)")
     run = subparsers.add_parser("run", help="inspect a lightweight capability run")
@@ -154,6 +157,15 @@ def read_value(path: Path):
         return json.loads(text)
     except (UnicodeError, json.JSONDecodeError):
         raise ValueError(f"invalid JSON records file: {path}") from None
+
+
+def evidence_inputs(path: Path) -> tuple[Path, ...]:
+    """Protect even a partially populated parse report's source files."""
+    value = read_value(path)
+    if not isinstance(value, dict):
+        return ()
+    return tuple(Path(value[key]) for key in ("pdf", "markdown")
+                 if isinstance(value.get(key), str) and value[key].strip())
 
 
 def read_records(path: Path) -> list[dict]:
@@ -279,10 +291,46 @@ def _export(records: list[dict], format: str) -> bytes:
             + "".join(row([r.get(k) for k in columns]) for r in records)).encode("utf-8")
 
 
+def _check_paths(args, paths, inputs: list[Path], output: Path | None, run: Path | None) -> None:
+    """Reject collisions before the first run lock or output write."""
+    protected = [*inputs, paths.registry, paths.config_paths.settings, paths.config_paths.env_file]
+    env_file = args.env_file or os.environ.get("ARP_ENV_FILE")
+    if env_file:
+        protected.append(Path(env_file).expanduser())
+
+    def reserve(path: Path, option: str) -> None:
+        target = resolve_path(path)
+        for source in protected:
+            if target == resolve_path(source) or (
+                target.is_file() and source.is_file() and target.samefile(source)
+            ):
+                raise ValueError(f"{option} must not replace an input, configuration or run file")
+        protected.append(target)
+
+    if run is not None:
+        for name in (LOCK_FILE, "run-context.json"):
+            reserve(run / name, "--run")
+        if args.command == "selection":
+            for name in ("selection-manifest.json", "selected-papers.jsonl"):
+                reserve(run / name, "--run")
+    if output is None:
+        return
+    if args.command == "acquire":
+        # Acquisition writes several files inside a directory which may itself be --run.
+        for name in ("selection-binding.json", "delivery-manifest.json", "acquisition-manifest.jsonl",
+                     "manual-download.csv", "manual-download.html", "retryable-downloads.csv",
+                     "paper-manifest.csv"):
+            reserve(output / name, "--output")
+    else:
+        if output.is_dir() or output == run:
+            raise ValueError("--output must name a file, not a directory")
+        reserve(output, "--output")
+
+
 def dispatch(args, *, application=None) -> dict:
     if args.command == "compare":
         from acquire_research_papers.research.comparison import compare_research
-        return compare_research(args.runs)
+        return compare_research(args.runs, include_review=args.include_review)
 
     from acquire_research_papers import configuration_commands as config
     from acquire_research_papers.cli import Application
@@ -301,20 +349,28 @@ def dispatch(args, *, application=None) -> dict:
               and name not in {"run", "output", "env_file", "result_file"}]
     if args.command == "metadata" and args.metadata_mode == "enrich":
         inputs.append(Path(args.input))
-    identity_record = None
+    identity_path = None
     if (args.command == "metadata" and args.metadata_mode == "resolve"
             and not args.input.startswith(("http://", "https://", "10."))):
         record_path = Path(args.input)
         if record_path.is_file():
-            identity_record = read_value(record_path)
-            if not isinstance(identity_record, dict):
-                raise ValueError("identity JSON input must contain one candidate object")
+            identity_path = record_path
             inputs.append(record_path)
+    if args.command == "evidence":
+        documents = evidence_inputs(args.parse_result)
+        if len(documents) != 2:
+            raise ValueError("parse result must identify a PDF and Markdown file")
+        inputs.extend(documents)
+    if args.command == "parse" and output is not None:
+        cache_root = getattr(getattr(application, "mineru_cache", None), "root", paths.cache)
+        if resolve_path(output).is_relative_to(resolve_path(cache_root)):
+            raise ValueError("--output must stay outside the parser cache")
     if args.command == "acquire":
         from acquire_research_papers.selection import SelectionStore
         # Validate frozen contents even when a prior successful step is reusable.
         selection = SelectionStore.load(args.selection)
         inputs.append(selection.selected_path)
+    _check_paths(args, paths, inputs, output, run)
     # Options that change how a command reports, not what it computes, stay out of the
     # run fingerprint, so adding them to a rerun still resumes the same step.
     parameters = {name: str(value.resolve()) if isinstance(value, Path) else value
@@ -340,11 +396,17 @@ def dispatch(args, *, application=None) -> dict:
                                     else None))
         return owned
 
-    def operation():
+    def operation(*, resume: bool):
         payload = {}
         if args.command == "metadata":
             if args.metadata_mode == "resolve":
-                payload = resolve_identity(identity_record if identity_record is not None else args.input)
+                if identity_path is not None:
+                    identity_record = read_value(identity_path)
+                    if not isinstance(identity_record, dict):
+                        raise ValueError("identity JSON input must contain one candidate object")
+                    payload = resolve_identity(identity_record)
+                else:
+                    payload = resolve_identity(args.input)
             else:
                 service = app().discovery_coordinator
                 if service is None:
@@ -372,6 +434,7 @@ def dispatch(args, *, application=None) -> dict:
                        "source_trust": "user-supplied", "official_acquisition_complete": False,
                        "outputs": [str(parsed.markdown)]}
         elif args.command == "selection":
+            assert run is not None
             return freeze_selection(read_records(args.records), read_records(args.decisions), run,
                                     policy=args.policy, maximum=args.maximum)
         elif args.command == "review":
@@ -408,7 +471,7 @@ def dispatch(args, *, application=None) -> dict:
                 searched["venue_filter_version"] = parameters["venue_filter_version"]
                 searched["journals"] = journals
             fingerprint = content_hash(searched)
-            previous = None if args.fresh else _previous_candidates(output, fingerprint)
+            previous = _previous_candidates(output, fingerprint) if resume else None
             if previous is not None:
                 # Same search into the same output: keep what earlier runs found and query
                 # again only the sources that did not finish.
@@ -460,6 +523,7 @@ def dispatch(args, *, application=None) -> dict:
             parse_result = read_value(args.parse_result)
             payload = validate_fulltext(parse_result, read_records(args.records))
         elif args.command == "acquire":
+            assert output is not None
             result = app().corpus_acquisition.run(args.selection, output,
                                                   deferred_hosts=args.defer_host,
                                                   retry_manual=args.retry_manual,
@@ -469,7 +533,8 @@ def dispatch(args, *, application=None) -> dict:
                       "retryable": "retryable", "contract_error": "failed"}
             items = {r["selection_id"]: {"status": "rate_limited" if r.get("error_code") == "rate_limited"
                      else states[r["state"]]} for r in rows}
-            artifacts = [result.acquisition_path, result.manual_download_path,
+            artifacts = [result.acquisition_path, output / "selection-binding.json",
+                         result.manual_download_path, result.manual_page_path,
                          result.retryable_path, result.paper_manifest_path, result.manifest_path]
             artifacts.extend(Path(r[k]) for r in rows if r["state"] == "delivered"
                              for k in ("pdf", "bibtex", "provenance"))
@@ -482,6 +547,7 @@ def dispatch(args, *, application=None) -> dict:
                         else "inspect-source" if item["status"] == "failed" else "resume",
                         "item": key} for key, item in items.items() if item["status"] != "complete"]}
         elif args.command == "export":
+            assert output is not None
             atomic_write_bytes(output, _export(sanitize_artifact_value(read_records(args.input)), args.format))
             return OperationResult(completed=1, outputs=(str(output),)).to_dict()
         payload = {**OperationResult(completed=1).to_dict(), **payload}
@@ -490,13 +556,14 @@ def dispatch(args, *, application=None) -> dict:
             payload["status"] = "complete"
         payload = sanitize_artifact_value(payload)
         validate_contract(payload, "operation-result.schema.json")
+        assert output is not None
         _write(output, payload)
         payload["outputs"] = [*payload.get("outputs", []), str(output)]
         return payload
 
-    def guarded():
+    def guarded(*, resume: bool = False):
         try:
-            return operation()
+            return operation(resume=resume)
         except ApiKeyLoadError:
             return {"status": "configuration_required", "completed": 0,
                     "next_actions": [{"action": "config setup", "provider": "mineru" if args.command == "parse" else "required-provider"}]}
@@ -510,12 +577,22 @@ def dispatch(args, *, application=None) -> dict:
             if owned is not None:
                 owned.registry.close()
 
+    reuse = not getattr(args, "fresh", False)
     if run:
-        if args.command == "evidence":
-            parse_result = read_value(args.parse_result)
-            inputs.extend([Path(parse_result["pdf"]), Path(parse_result["markdown"])])
         mode = next((str(v) for k, v in vars(args).items() if k.endswith("_mode")), "default")
         step = args.command + ":" + mode + ":" + content_hash(parameters)[:12]
-        return RunContext(run).execute(step, inputs=inputs, parameters=parameters, operation=guarded,
-                                       reuse=not getattr(args, "fresh", False))
-    return guarded()
+        if args.command == "acquire":
+            assert output is not None
+            required = [output / "selection-binding.json", output / "delivery-manifest.json",
+                        output / "acquisition-manifest.jsonl", output / "paper-manifest.csv"]
+        elif args.command == "selection":
+            required = [run / "selection-manifest.json", run / "selected-papers.jsonl"]
+        else:
+            assert output is not None
+            required = [output]
+        return RunContext(run).execute(
+            step, inputs=inputs, parameters=parameters, operation=guarded, reuse=reuse,
+            required_outputs=required,
+            resume_partial=(lambda: guarded(resume=True)) if args.command == "discover" else None,
+        )
+    return guarded(resume=reuse)

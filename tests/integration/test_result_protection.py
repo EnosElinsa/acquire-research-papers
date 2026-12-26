@@ -98,3 +98,90 @@ def test_result_cannot_replace_environment_selected_config(tmp_path, monkeypatch
     assert run_cli(["--version", "--result-file", str(target)]) == 64
     assert "environment file" in json.loads(capsys.readouterr().out)["message"]
     assert target.read_bytes() == b"unchanged"
+
+
+@pytest.mark.parametrize("target", ["paper.pdf", "paper.md", "selected-papers.jsonl",
+                                    "cache", "registry"])
+def test_result_file_protects_indirect_inputs_before_even_error_output(
+    tmp_path, monkeypatch, target, capsys,
+):
+    from acquire_research_papers.selection import SelectionStore
+
+    monkeypatch.chdir(tmp_path)
+    app = Application.for_test(app_root=tmp_path / "app", repository_root=tmp_path / "repo")
+    try:
+        if target == "selected-papers.jsonl":
+            selection = SelectionStore.write(tmp_path / "selection", {}, ())
+            path = selection.selected_path
+            command = ["acquire", "selection", "--selection", str(selection.manifest_path)]
+        elif target in {"cache", "registry"}:
+            command = ["parse", "--pdf", "missing.pdf"]
+            path = app.paths.registry if target == "registry" else app.paths.cache / "paper.md"
+            if target == "cache":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"original")
+        else:
+            path = tmp_path / target
+            path.write_bytes(b"original")
+            source = tmp_path / "parse.json"
+            source.write_text(json.dumps({"pdf": "paper.pdf", "markdown": "paper.md"}))
+            command = ["evidence", "validate", "--parse-result", str(source),
+                       "--records", "missing.json"]
+        before = path.read_bytes()
+        assert run_cli([*command, "--output", "out", "--result-file", str(path)],
+                       application=app) == 64
+        assert "--result-file" in json.loads(capsys.readouterr().out)["message"]
+        assert before == path.read_bytes()
+        assert not (tmp_path / "out").exists()
+    finally:
+        app.registry.close()
+
+
+@pytest.mark.parametrize("command", [["acquire", "corpus"], ["manual-fetch"]])
+def test_nested_selection_is_protected_before_background_launch(tmp_path, command, monkeypatch, capsys):
+    monkeypatch.setattr(jobs, "start", lambda *a, **k: pytest.fail("unexpected spawn"))
+    manifest = tmp_path / "selection-manifest.json"
+    manifest.write_text(json.dumps({"selected_file": r"nested\kept.jsonl"}))
+    target = tmp_path / "nested" / "kept.jsonl"
+    target.parent.mkdir()
+    target.write_bytes(b"unchanged")
+    assert run_cli(["--background", str(tmp_path / "job"), *command, "--selection", str(manifest),
+                    "--output", str(tmp_path / "out"), "--result-file", str(target)]) == 64
+    assert "--result-file" in json.loads(capsys.readouterr().out)["message"]
+    assert target.read_bytes() == b"unchanged"
+
+
+@pytest.mark.parametrize("command", [
+    ["evidence", "validate", "--parse-result", "bad.json", "--records", "records"],
+    ["acquire", "selection", "--selection", "bad.json"],
+])
+def test_invalid_indirect_input_still_writes_separate_error(tmp_path, command, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bad.json").write_bytes(b"not json")
+    result = tmp_path / "error.json"
+    assert run_cli([*command, "--output", "out", "--result-file", str(result)]) == 64
+    assert json.loads(result.read_bytes()) == json.loads(capsys.readouterr().out)
+    assert (tmp_path / "bad.json").read_bytes() == b"not json"
+
+
+@pytest.mark.parametrize("source", ["legacy", "input", "output"])
+def test_status_cannot_overwrite_an_artifact_it_just_checked(tmp_path, source, capsys):
+    from acquire_research_papers.run_context import RunContext
+
+    run = tmp_path / "run"
+    run.mkdir()
+    if source == "legacy":
+        target = run / "discovery-manifest.json"
+        target.write_text(json.dumps({"schema_version": 1, "status": "review_required"}))
+    else:
+        original = tmp_path / "original.json"
+        report = tmp_path / "report.json"
+        original.write_bytes(b"original")
+        report.write_bytes(b"report")
+        RunContext(run).execute("test", inputs=[original], parameters={},
+                                operation=lambda: {"status": "complete", "outputs": [str(report)]})
+        target = original if source == "input" else report
+    before = target.read_bytes()
+    assert run_cli(["run", "status", "--run", str(run), "--result-file", str(target)]) == 64
+    assert "--result-file" in json.loads(capsys.readouterr().out)["message"]
+    assert target.read_bytes() == before

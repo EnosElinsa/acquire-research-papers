@@ -67,7 +67,14 @@ def status(root: Path) -> dict:
                     load_research_selection, read_run_manifest,
                 )
                 research = read_run_manifest(root)
-                if research.get("selection_manifest"):
+                if research.get("phase") == "research-review" or (
+                    research.get("review_manifest") and not research.get("selection_manifest")
+                ):
+                    from acquire_research_papers.research.review import load_review_decisions
+                    from acquire_research_papers.research.state import run_packets
+
+                    load_review_decisions(root, research, run_packets(root, research))
+                elif research.get("selection_manifest"):
                     selection = load_research_selection(root, research)
                     if research.get("evidence_manifest"):
                         from acquire_research_papers.research.evidence_workflow import load_prior_evidence

@@ -21,6 +21,12 @@ For `discover research --extend`, `follow_up` in the new run manifest records th
 
 New research runs record `output_version: 2`. Runs without it resume using their legacy report layout; frozen bytes and hashes are retained. In the new layout, the old research manifest and nearest-work matrix are combined into optional `papers.csv`; evidence map, claim status and the applicable bounded gap conclusion share `report.md`. Search provenance stays in `research-plan.json`. Re-running without CSV export clears only the named generated CSV views; resolved action queues disappear. Do not store hand-edited files under these generated names.
 
+## Choosing output paths and resuming searches (Unreleased)
+
+In the development build, give `--output` and `--result-file` separate paths. Keep reports away from input files, configuration, frozen paper lists and run records. This includes the PDF and Markdown referenced by `evidence validate`. Write `parse` reports outside the parser cache. Save `run status` results outside legacy runs and away from tracked inputs and outputs. A conflicting result path is rejected before even an error report is written.
+
+For `discover candidates --run`, keep the same run directory, search options and output file. The CLI checks saved inputs and output hashes before reusing a completed step or continuing a partial one. If a file changed, `run status` marks the step `stale`. Repeating the search refreshes the results. Without `--run` the search can still reuse an existing output with matching search parameters. Pass `--fresh` to repeat every search.
+
 ## Optional Markdown policy
 
 `acquire research` parses selected PDFs into a seven-day SHA-256 MinerU cache for internal evidence review. The cached Markdown is analysis state, not a delivery artifact. Ordinary fetch, manual fetch, and corpus workflows do not produce Markdown. Export only after the user explicitly requests a destination:

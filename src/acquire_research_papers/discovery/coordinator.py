@@ -286,10 +286,12 @@ class DiscoveryCoordinator:
         configured = tuple(
             (provider, provider.capabilities()) for provider in self.providers
         )
-        if not request.venues and not any(
-            cap.source_class not in _VENUE_SCOPED and not cap.requires_credentials
-            for _, cap in configured
-        ):
+        # A resumed topic-only run can need nothing more than DOI enrichment.
+        # A bare provider label means all its keywords completed previously.
+        if (not request.venues
+                and not any(":" not in label for label in request.completed_slices)
+                and not any(cap.source_class not in _VENUE_SCOPED and not cap.requires_credentials
+                            for _, cap in configured)):
             diagnostics.append(DiscoveryDiagnostic(
                 "discovery", "query", "no_query_source",
                 "Topic-only discovery needs a search source. Configure OpenAlex or "
@@ -346,6 +348,8 @@ class DiscoveryCoordinator:
                         for venue in supported_venues
                         for year in provider_request.years
                         if venue.supports_year(year)
+                        and f"{capability.provider_id}:{venue.name}:{year}"
+                        not in provider_request.completed_slices
                     )
 
             if kind == "timeout":
@@ -375,26 +379,32 @@ class DiscoveryCoordinator:
                 return
             batch = value
             diagnostics.extend(batch.diagnostics)
-            covered.extend(batch.covered_slices)
             coverage.extend(batch.coverage)
             if capability.source_class == "official_index":
                 for item in batch.coverage:
                     venue_name = requested_name(item.venue)
                     if item.state == "complete" and venue_name is not None:
                         official_complete.add((venue_name, item.year))
+            query_conflict = False
             for candidate in batch.candidates:
                 identity = candidate_identity(candidate)
                 try:
                     merged[identity] = merge_candidates(merged.get(identity), candidate)
                 except CandidateConflict:
+                    query_conflict = capability.source_class == "metadata_api"
                     diagnostics.append(
                         DiscoveryDiagnostic(
                             capability.provider_id,
-                            "merge",
+                            "query" if query_conflict else "merge",
                             "identity_conflict",
                             "candidate identity fields conflict",
+                            retryable=query_conflict,
                         )
                     )
+            # Query batches carry no per-record query ID. Keep valid rows, but
+            # do not checkpoint requests in this batch if a merge failed.
+            if not query_conflict:
+                covered.extend(batch.covered_slices)
             self._report(
                 "provider_completed",
                 provider=capability.provider_id,

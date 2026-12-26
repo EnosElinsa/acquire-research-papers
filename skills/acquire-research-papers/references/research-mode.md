@@ -32,6 +32,8 @@ To explain a change across searches, use `arp compare research --run <first> --r
 
 When `query_trends` is present (development builds), inspect `rounds_with_new` against `measured_rounds` per query. Check partial failures and search depth before interpreting a trend. Each paper is credited to its first query before the ranking cutoff, so sums across rounds may include a returning paper twice. Never treat unmeasured snapshots, fully reused requests, unavailable sources or failed searches as zero-yield evidence.
 
+If the development CLI supports `--include-review` and review outcomes are relevant, add it to `compare research`. Use `review_trends.runs` for pending and included counts. A query's `selected` covers only measurable `frozen_rounds` with saved attribution. Check `unattributed_runs` and leave missing values unknown. Use `steps[].selection_changes.added_from_new_candidates` to separate newly ranked papers from previously ranked papers newly selected. Never infer download success, recall or causation from these counts.
+
 ## Review the snapshot
 
 Discovery writes an immutable `research-candidates.jsonl` snapshot, `citation-graph.json`, and `research-run.json`. Do not edit them. Review every candidate and write one JSONL decision per packet using `schemas/research-review-decision.schema.json`, preserving `candidate_id` and `candidate_sha256`. Run:
@@ -39,6 +41,8 @@ Discovery writes an immutable `research-candidates.jsonl` snapshot, `citation-gr
 ```text
 arp review research --run <research-run> --decisions <research-review.jsonl>
 ```
+
+Keep input decisions separate from generated files. On development builds, resubmitting identical frozen decisions is read-only. Restore the whole matching snapshot if an audit or frozen selection fails validation.
 
 The selection freezes only after every candidate has an explicit include/exclude decision by the executing agent. New records use `schema_version: 2`, actual-host `reviewer` and matching `executor.host`; model/version are included only when available. Legacy Codex v1 reviews remain readable unchanged. The normalized decision JSONL and review manifest are SHA-256-bound into that selection and rechecked before acquisition and evidence import. Keep only the closest papers needed to test the claims, within `analysis.max_full_text_papers`.
 

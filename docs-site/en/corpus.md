@@ -30,7 +30,9 @@ Venue presets let a specification name a venue by its short name, such as `name:
 
 After review, [acquisition](acquisition.md) delivers only the frozen selection. The [skill's corpus reference](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/corpus-mode.md) holds the complete agent-facing contract.
 
-In the development build, a corpus without venues needs a search provider. Configure one with `arp config setup openalex` or `arp config setup semantic_scholar`, then rerun in the same directory. When some keywords fail, only unfinished queries are retried. An older checkpoint that grouped successes and errors by provider may repeat that provider once.
+In the development build, a corpus without venues needs a search provider. Configure one with `arp config setup openalex` or `arp config setup semantic_scholar`, then rerun in the same directory. When some keywords fail, a rerun retries unfinished queries and preserves completed years. A DOI lookup failure leaves completed searches intact, even if the search provider is temporarily unavailable during enrichment.
+
+If a provider returns conflicting paper identities, valid records are kept. The next attempt may repeat the entire query batch because records lack individual query labels. An older checkpoint that grouped successes and errors by provider may repeat that provider once.
 
 ## A few surveys on a topic
 

@@ -4,7 +4,7 @@ import html
 import re
 import time
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 from acquire_research_papers.discovery.contracts import (
@@ -21,6 +21,11 @@ from acquire_research_papers.discovery.contracts import (
 from acquire_research_papers.discovery.coordinator import CandidateConflict, merge_candidates
 from acquire_research_papers.http import HttpStatusError, NetworkTransient, RateLimited
 from acquire_research_papers.models import normalize_doi
+
+# A malformed nested record may fail in the source client's deserializer
+# before the provider can inspect the batch. Report only the failing request.
+_RESPONSE_ERRORS = (HttpStatusError, RuntimeError, ValueError, TypeError, AttributeError,
+                    LookupError, OverflowError)
 
 
 def crossref_scope(venue: VenueScope) -> dict:
@@ -215,7 +220,7 @@ class CrossrefVenueDiscoveryProvider:
                                 )
                             )
                             break
-                        except (HttpStatusError, RuntimeError, ValueError):
+                        except _RESPONSE_ERRORS:
                             first_error = first_error or "provider_error"
                             resume_cursor = resume_cursor or cursor
                             diagnostics.append(
@@ -345,7 +350,7 @@ class OpenAlexVenueDiscoveryProvider:
                                 "network_transient", "OpenAlex venue enumeration is temporarily "
                                 "unavailable", venue.name, year, retryable=True))
                             break
-                        except (HttpStatusError, RuntimeError, ValueError):
+                        except _RESPONSE_ERRORS:
                             error = error or "provider_error"
                             diagnostics.append(self._diagnostic(
                                 "provider_error", "OpenAlex venue enumeration failed",
@@ -385,7 +390,7 @@ class OpenAlexVenueDiscoveryProvider:
             return None
         try:
             previous = sum(self.counter(source_id, year - 1) for source_id in venue.openalex_source)
-        except (RateLimited, NetworkTransient, HttpStatusError, RuntimeError, ValueError):
+        except _RESPONSE_ERRORS:
             return None  # best effort: without the previous count there is nothing to compare
         if previous < self.lag_minimum or count >= previous * self.lag_ratio:
             return None
@@ -461,7 +466,7 @@ class DoiBatchEnrichmentProvider:
                 requested = set(chunk)
                 matched: set[str] = set()
                 unexpected = False
-                for item in self.lookup(chunk):
+                for item in _query_results(self.lookup(chunk)):
                     identity = normalize_doi(item.doi)
                     if not identity or identity not in requested:
                         unexpected = True
@@ -496,7 +501,7 @@ class DoiBatchEnrichmentProvider:
                     )
                 )
                 continue
-            except (HttpStatusError, RuntimeError, ValueError):
+            except _RESPONSE_ERRORS:
                 diagnostics.append(
                     DiscoveryDiagnostic(
                         provider_id=self.provider_id,
@@ -518,6 +523,16 @@ class DoiBatchEnrichmentProvider:
                 else ()
             ),
         )
+
+
+def _query_results(values: Iterable[CandidateMetadata]) -> tuple[CandidateMetadata, ...]:
+    """Validate a whole query before crediting it or appending any of its rows."""
+    if isinstance(values, (str, bytes, Mapping)) or not isinstance(values, Iterable):
+        raise ValueError("invalid query result")
+    rows = tuple(values)
+    if not all(isinstance(row, CandidateMetadata) for row in rows):
+        raise ValueError("invalid query record")
+    return rows
 
 
 @dataclass(frozen=True)
@@ -548,7 +563,7 @@ class QueryApiProvider:
                 completed.append(label)
                 continue
             try:
-                results = tuple(self.searcher(query, request.maximum))
+                results = _query_results(self.searcher(query, request.maximum))
             except (RateLimited, NetworkTransient):
                 diagnostics.append(
                     DiscoveryDiagnostic(
@@ -560,7 +575,7 @@ class QueryApiProvider:
                     )
                 )
                 continue
-            except (HttpStatusError, RuntimeError, ValueError):
+            except _RESPONSE_ERRORS:
                 diagnostics.append(
                     DiscoveryDiagnostic(
                         provider_id=self.provider_id,
@@ -653,13 +668,13 @@ class FilteredQueryProvider:
 
     def _search(self, query: str, request: DiscoveryRequest) -> tuple[CandidateMetadata, ...]:
         try:
-            return tuple(self.searcher(query, request.maximum, request))
+            return _query_results(self.searcher(query, request.maximum, request))
         except RateLimited as exc:
             delay = 5.0 if exc.retry_after_seconds is None else exc.retry_after_seconds
             if delay > self.max_retry_after_seconds:
                 raise
             self.sleeper(delay)
-            return tuple(self.searcher(query, request.maximum, request))
+            return _query_results(self.searcher(query, request.maximum, request))
 
     def discover(self, request: DiscoveryRequest) -> DiscoveryBatch:
         if self.provider_id in request.completed_slices:
@@ -687,7 +702,7 @@ class FilteredQueryProvider:
                     provider_id=self.provider_id, phase="query", error_code="network_transient",
                     message="metadata query is temporarily unavailable", retryable=True))
                 continue
-            except (HttpStatusError, RuntimeError, ValueError):
+            except _RESPONSE_ERRORS:
                 diagnostics.append(DiscoveryDiagnostic(
                     provider_id=self.provider_id, phase="query", error_code="provider_error",
                     message="metadata query failed"))

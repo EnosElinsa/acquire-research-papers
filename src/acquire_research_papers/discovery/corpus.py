@@ -1041,7 +1041,9 @@ def _checkpoint(root: Path) -> dict[str, Any]:
     elif (root / _PENDING_FILE).exists():
         raise ValueError("unexpected pending metadata file")
     labels = manifest.get("provider_coverage", [])
-    if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+    if (not isinstance(labels, list)
+            or not all(isinstance(label, str) and label.strip() for label in labels)
+            or len(labels) != len(set(labels))):
         raise ValueError("invalid discovery provider coverage")
     return manifest
 
@@ -1204,16 +1206,43 @@ class CorpusDiscoveryWorkflow:
                 raise ValueError("invalid discovery checkpoint status")
         del records
         prior_legacy = tuple(str(value) for value in prior_manifest.get("provider_coverage", ()))
-        # A previous release marked the entire provider complete after one
-        # successful query, even if another request failed. Retry those groups.
+        structured = {item.label for item in prior_coverage}
+        partial: dict[str, set[str]] = {}
+        for label in prior_legacy:
+            provider, separator, index = label.partition(":query:")
+            if separator and label not in structured:
+                partial.setdefault(provider, set()).add(index)
+        # Old metadata batches reported a merge error without retracting the
+        # completion marker. Preserve that error as a query failure until retry.
+        prior_diagnostics = tuple(
+            replace(item, phase="query", retryable=True)
+            if (item.phase == "merge" and item.error_code == "identity_conflict"
+                and (item.provider_id in prior_legacy or item.provider_id in partial))
+            else item for item in prior_diagnostics
+        )
         failed_queries = {item.provider_id for item in prior_diagnostics if item.phase == "query"}
+        conflict_providers = {item.provider_id for item in prior_diagnostics
+                              if item.phase == "query" and item.error_code == "identity_conflict"}
+        for provider, indices in partial.items():
+            # A provider with partial results must still have a failed query.
+            # A stale or invalid index could otherwise hide an unfinished search.
+            if (provider not in failed_queries or provider in prior_legacy
+                    or not indices < {str(i) for i in range(len(request.queries))}):
+                raise ValueError("invalid discovery query coverage")
         retryable_providers = failed_queries | {
             item.provider_id for item in prior_diagnostics if item.retryable
+        }
+        # A failed enrichment is independent from an earlier successful keyword
+        # search. A failed edition likewise leaves every other year's marker intact.
+        invalidated = failed_queries | {
+            item.provider_id for item in prior_diagnostics
+            if item.retryable and item.phase not in ENRICHMENT_PHASES and item.year is None
         }
         resumable_legacy = tuple(
             label
             for label in prior_legacy
-            if label.split(":", 1)[0] not in retryable_providers or ":query:" in label
+            if label not in structured and label not in invalidated
+            and label.partition(":query:")[0] not in conflict_providers
         )
         # A slice warned about (e.g. possible_upstream_lag) is read again on every rerun, so
         # works the source adds later arrive and the warning goes once the slice recovers.

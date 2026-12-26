@@ -18,7 +18,7 @@ Natural language is the usual input. A DOCX, Markdown, TXT, CSV, DOI list, or UR
 
 ## Enumerate, enrich, and prepare evidence
 
-For a topic-only corpus with `no_query_source`, configure one of OpenAlex or Semantic Scholar and rerun. Successful keywords can be reused independently in development builds. In `discover candidates` the development build applies `--venue` even without a year. Combine it with `--issn` or `--preset` only when both constraints are intended.
+For a topic-only corpus with `no_query_source`, configure one of OpenAlex or Semantic Scholar and rerun. Development builds retain completed keywords and years across DOI enrichment failures. A batch with conflicting identities can require a full retry. For `discover candidates --run`, keep the same run and unmodified output to resume. Check `run status` for stale files. Use `--fresh` for a full search. In `discover candidates` the development build applies `--venue` even without a year. Combine it with `--issn` or `--preset` only when both constraints are intended.
 
 Keep result JSON outside the run. Retry incomplete discovery before review. If a review or selection manifest exists, use a fresh directory to refresh discovery. Development builds verify checkpoints before reuse and flag incomplete or repeated venue pages. If verification fails, restore the entire matching checkpoint or start fresh. Never remove a manifest to force a retry.
 

@@ -161,12 +161,19 @@ def validate_review_audit(root: Path, selection_manifest: Mapping[str, Any]) -> 
 
 def load_research_selection(root: Path, run: Mapping[str, Any]) -> SelectionStore:
     destination = root.resolve()
-    path = (destination / str(run.get("selection_manifest") or "")).resolve()
-    if destination not in path.parents:
+    relative = str(run.get("selection_manifest") or "").replace("\\", "/")
+    path = destination / "selection" / "selection-manifest.json"
+    if (relative != "selection/selection-manifest.json" or path.resolve() != path
+            or run.get("review_manifest") != "research-review.json"):
         raise ValueError("research run has no safe frozen selection")
     selection = SelectionStore.load(path)
     if (
-        selection.manifest.get("phase") != "research-review"
+        selection.selected_path != path.parent / "selected-papers.jsonl"
+        or selection.manifest.get("reviewed_file") != "reviewed-research.jsonl"
+        or selection.manifest.get("review_manifest_file") != "research-review.json"
+        or ("review_sha256" in run
+            and selection.manifest.get("review_manifest_sha256") != run["review_sha256"])
+        or selection.manifest.get("phase") != "research-review"
         or selection.manifest.get("candidate_snapshot_sha256") != run["candidates_sha256"]
         or selection.manifest.get("spec") != run["brief"]
         or ("selection_sha256" in run
