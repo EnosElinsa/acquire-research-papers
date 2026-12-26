@@ -34,6 +34,26 @@ arp library update papers --preview --metadata evidence.json --result-file repor
 
 预览不写审计报告、不暂存文件，也不生成计划。另存的结果文件和后台任务目录应放在论文库之外。准备暂存更新时，去掉 `--preview`，改用 `--output staging` 并沿用相同的元数据。省略 `--metadata` 时，普通更新和 `--verify-only` 可能联网查询元数据。执行计划前，可以把已生成的 `staging/plan.json` 与[冻结选集获取预览](acquisition.md#preview-acquisition)对照。
 
+## 检查计划会影响哪些交付文件 {#plan-impact}
+
+**仅开发版支持。** 执行整理计划前，可以先对照当前交付目录，也可以加上上一轮的交付目录。下面的命令同时检查两者。
+
+```text
+arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json --library-plan staging/plan.json
+```
+
+即使没有匹配的 DOI，也请查看 `library_plan.impact`。例如，复制到独立论文库会保留原件。直接在交付目录内整理，可能让 PDF、BibTeX 和来源记录离开账本指定的位置。
+
+| 字段 | 含义 |
+| --- | --- |
+| `invalidated_files` | 将被移走或被替换为不同内容的文件数，按路径去重。 |
+| `conflicts` | 目标已有文件、路径已预留、哈希不符及目录冲突的总数。 |
+| `details` | 从 0 开始的计划序号 `action_index`、目录 `scope`（`output` 或 `prior`）、相对路径、论文和原因。也包括本轮已移出选集的旧论文。 |
+| `directory_conflicts` | 若出现，列出会阻止新交付目录与选集绑定的文件。请改用独立的论文库目录。 |
+| `affected_papers` 和 `affected_actions` | 分别按选集条目 ID 和操作序号去重。同一次移动涉及两个目录也只算一次操作。 |
+
+预览对照文件路径和哈希，保留计划及原有获取分类。正式应用计划时会重新完整检查。若还要复用原交付，请保留原件和目录布局。
+
 ## 作者论文
 
 ```text

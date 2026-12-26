@@ -1,6 +1,7 @@
 """One mapping from acquisition failures to item error codes, shared by every caller."""
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -15,6 +16,7 @@ from acquire_research_papers.acquisition.base import (
 from acquire_research_papers.artifacts import InvalidPdfError
 from acquire_research_papers.bibliography import BibMissing, MetadataMismatch
 from acquire_research_papers.http import HttpStatusError, NetworkTransient, RateLimited, request_host
+from acquire_research_papers.models import DOI_HOSTS
 from acquire_research_papers.resolver import AmbiguousInput, UnsupportedPublisher
 
 
@@ -63,10 +65,11 @@ EXIT_CODES = {
 }
 # Internal outcome hint read by batch acquisition; never written to ledgers or CLI output.
 PAUSE_HOST = "pause_host"
+PAUSE_DOI = "pause_doi_resolver"
 
 
 def public_outcome(outcome: Mapping[str, object]) -> dict[str, object]:
-    return {key: value for key, value in outcome.items() if key != PAUSE_HOST}
+    return {key: value for key, value in outcome.items() if key not in {PAUSE_HOST, PAUSE_DOI}}
 
 
 def is_ieee_access_phase(phase: str) -> bool:
@@ -96,7 +99,15 @@ def failure_outcome(error: BaseException) -> dict[str, Any]:
             outcome[PAUSE_HOST] = True
         return outcome
     if isinstance(error, RateLimited):
-        return {"error_code": "rate_limited", "message": f"HTTP 429 from {request_host(error.url)}"}
+        outcome = {
+            "error_code": "rate_limited",
+            "message": f"HTTP 429 from {request_host(error.url)}",
+        }
+        if request_host(error.url).casefold().rstrip(".") in DOI_HOSTS:
+            outcome[PAUSE_DOI] = True
+        if error.requested_retry_after_seconds:
+            outcome["retry_after_seconds"] = math.ceil(error.requested_retry_after_seconds)
+        return outcome
     if isinstance(error, NetworkTransient):
         return {"error_code": "network_transient", "message": str(error)}
     if isinstance(error, httpx.TransportError):

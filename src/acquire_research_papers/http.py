@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -31,19 +34,51 @@ class HttpStatusError(RuntimeError):
         self.bot_challenge = bot_challenge
 
 
-_MAX_RETRY_AFTER_SECONDS = 300.0
+_MAX_DISCOVERY_SLEEP_SECONDS = 300.0
+# The mail date parser also accepts missing or unknown zones and trailing text.
+# Check the three HTTP-date spellings before using it for calendar validation.
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_DAY = "(?:" + "|".join(day[:3] for day in _WEEKDAYS) + ")"
+_CLOCK = r"\d\d:\d\d:\d\d"
+_HTTP_DATE = re.compile(
+    rf"{_DAY}, \d\d [A-Z][a-z][a-z] [1-9]\d\d\d {_CLOCK} GMT"
+    rf"|(?:{'|'.join(_WEEKDAYS)}), \d\d-[A-Z][a-z][a-z]-(\d\d) {_CLOCK} GMT"
+    rf"|{_DAY} [A-Z][a-z][a-z] [ \d]\d {_CLOCK} [1-9]\d\d\d",
+    re.ASCII,
+)
 
 
-def _bounded_retry_after(value: object) -> float | None:
-    if not isinstance(value, (int, float, str)):
+def _retry_after_seconds(value: float | str | None) -> float | None:
+    """Accept delay seconds or an HTTP-date. An obsolete asctime date is also UTC."""
+    if not isinstance(value, (int, float, str)) or isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        value = value.strip(" \t")
     try:
-        seconds = float(value)
-    except (TypeError, ValueError):
+        if isinstance(value, str) and (match := _HTTP_DATE.fullmatch(value)):
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=UTC)
+            now = datetime.fromtimestamp(time.time(), UTC)
+            if match.group(1):
+                # RFC 9110 gives two-digit years a rolling 50-year future window.
+                offset = (date.year - now.year) % 100
+                if offset > 50 or (offset == 50 and (date.month, date.day, date.time())
+                                   > (now.month, now.day, now.time())):
+                    return None
+                date = date.replace(year=now.year + offset)
+            if not _WEEKDAYS[date.weekday()].startswith(value[:3]):
+                return None
+            seconds = (date - now).total_seconds()
+        elif isinstance(value, str) and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+            return None
+        else:
+            seconds = float(value)
+    except (ValueError, OverflowError, OSError):
         return None
     if not math.isfinite(seconds) or seconds < 0:
         return None
-    return min(seconds, _MAX_RETRY_AFTER_SECONDS)
+    return seconds
 
 
 class RateLimited(HttpStatusError):
@@ -54,10 +89,15 @@ class RateLimited(HttpStatusError):
         status_code: int,
         url: str,
         *,
-        retry_after_seconds: float | None = None,
+        retry_after_seconds: float | str | None = None,
     ) -> None:
         super().__init__(status_code, url)
-        self.retry_after_seconds = _bounded_retry_after(retry_after_seconds)
+        # Acquisition can defer a later run without extending in-process discovery sleeps.
+        delay = _retry_after_seconds(retry_after_seconds)
+        self.requested_retry_after_seconds = delay
+        self.retry_after_seconds = (
+            min(delay, _MAX_DISCOVERY_SLEEP_SECONDS) if delay is not None else None
+        )
 
 
 class NetworkTransient(RuntimeError):
@@ -134,9 +174,7 @@ class SafeHttpClient:
                 raise RateLimited(
                     429,
                     url,
-                    retry_after_seconds=_bounded_retry_after(
-                        response.headers.get("Retry-After")
-                    ),
+                    retry_after_seconds=response.headers.get("Retry-After"),
                 )
             if 500 <= response.status_code <= 599:
                 if attempt == retries:

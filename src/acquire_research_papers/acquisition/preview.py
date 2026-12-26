@@ -10,6 +10,8 @@ from typing import Any
 from acquire_research_papers.acquisition.corpus import (
     acquisition_decisions, acquisition_inputs, read_destination,
 )
+from acquire_research_papers.acquisition.plan_impact import plan_impact
+from acquire_research_papers.acquisition.retry import RETRY_FILE, WORK_DIRECTORY, RetrySchedule, earliest_retry
 from acquire_research_papers.acquisition.reuse import SOURCE_FILES
 from acquire_research_papers.artifacts import sha256_file
 from acquire_research_papers.library.metadata import read_json
@@ -43,10 +45,10 @@ def check_preview_writer(args: argparse.Namespace, target: Path, option: str) ->
 
 
 def _destination_state(destination: Path) -> list[str | None]:
-    if lock_state(destination / ".arp-acquisition")["state"] == "held":
+    if lock_state(destination / WORK_DIRECTORY)["state"] == "held":
         raise ValueError("acquisition output is in use. Retry the preview after the writer finishes.")
     return [sha256_file(path) if path.is_file() else None
-            for path in (destination / name for name in SOURCE_FILES)]
+            for path in (destination / name for name in (*SOURCE_FILES, RETRY_FILE))]
 
 
 def preview_acquisition(
@@ -59,24 +61,30 @@ def preview_acquisition(
         selection_manifest, output, reuse_from, reuse_selection, deferred_hosts,
     )
     state = _destination_state(destination)
-    previous = read_destination(selection, destination)
-    decisions = acquisition_decisions(selection, destination, previous, deferred, retry_manual, source)
+    schedule = RetrySchedule(destination)
+    snapshot = read_destination(selection, destination)
+    decisions = acquisition_decisions(
+        selection, destination, snapshot, deferred, retry_manual, source, schedule,
+    )
     counts = dict.fromkeys(("keep", "adopt", "copy", "acquire", "defer", "not_retried"), 0)
     items: list[dict[str, Any]] = []
     for decision in decisions:
         record = decision.record
-        counts[decision.action] += 1
+        counts[decision.action] = counts.get(decision.action, 0) + 1
         items.append({
             "selection_id": record.selection_id, "key": record.key, "title": record.title,
             "doi": record.doi, "publisher": decision.publisher, "ordinal": record.ordinal,
             "target_pdf": record.relative_pdf, "target_bibtex": record.relative_bibtex,
             "action": decision.action, "reason": decision.reason,
             "quarantine": decision.quarantine,
+            **({"retry_at": decision.retry_at} if decision.retry_at else {}),
         })
     result: dict[str, Any] = {
         "status": "preview", "selection_sha256": selection.manifest["selected_sha256"],
         "total": len(items), "counts": counts, "items": items, "removed": [],
     }
+    if next_retry := earliest_retry(items):
+        result["next_retry_at"] = next_retry
     if source:
         retained = {r.selection_id for r in selection.records}
         result["prior_selection_sha256"] = source.selection.manifest["selected_sha256"]
@@ -85,7 +93,9 @@ def preview_acquisition(
             for r in source.selection.records if r.selection_id not in retained
         ]
     if library_plan is not None:
-        result["library_plan"] = _plan_matches(read_plan(library_plan), items)
+        plan = read_plan(library_plan)
+        result["library_plan"] = _plan_matches(plan, items)
+        result["library_plan"]["impact"] = plan_impact(plan, decisions, destination, source)
     if sha256_file(selection.selected_path) != result["selection_sha256"]:
         raise ValueError("frozen selection changed during preview")
     if _destination_state(destination) != state:

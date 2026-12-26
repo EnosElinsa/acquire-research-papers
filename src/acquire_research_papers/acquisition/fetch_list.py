@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from acquire_research_papers.acquisition.corpus import _HostGuard, _batch_lock, normalized_state
 from acquire_research_papers.acquisition.outcomes import failure_outcome
+from acquire_research_papers.acquisition.retry import RetrySchedule, earliest_retry, normalized_host
 from acquire_research_papers.acquisition.router import (
     canonical_landing_url,
     doi_publisher_host,
@@ -80,11 +81,11 @@ def input_host(value: str) -> str:
     candidate = value.strip()
     parsed = urlsplit(candidate)
     if parsed.scheme in {"http", "https"} and parsed.hostname:
-        host = parsed.hostname.casefold().rstrip(".")
+        host = normalized_host(parsed.hostname)
         if host in DOI_HOSTS:
             return doi_publisher_host(doi_reference(candidate)) or host
         try:
-            return (urlsplit(canonical_landing_url(candidate)).hostname or host).casefold()
+            return normalized_host(urlsplit(canonical_landing_url(candidate)).hostname or host)
         except ValueError:
             return host
     return doi_publisher_host(doi_reference(candidate)) or "doi.org"
@@ -98,12 +99,17 @@ def _row(index: int, value: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
         "message": " ".join(str(outcome.get("message") or "").split())[:500],
         "pdf": "", "bibtex": "", "provenance": "", "pdf_sha256": "", "bibtex_sha256": "",
         "provenance_sha256": "",
+        **({"retry_at": outcome["retry_at"]} if outcome.get("retry_at") else {}),
     }
     if state == "delivered":
         for kind in ("pdf", "bibtex", "provenance"):
             row[kind] = str(outcome[kind])
             row[f"{kind}_sha256"] = sha256_file(Path(row[kind]))
     return row
+
+
+def _ledger_line(row: Mapping[str, Any]) -> bytes:
+    return (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
 
 
 class FetchListWorkflow:
@@ -135,6 +141,7 @@ class FetchListWorkflow:
     def _fetch_all(self, inputs: list[str], output: Path, command: str) -> dict[str, Any]:
         ledger_path = output / LEDGER_FILE
         guard = _HostGuard(
+            schedule=RetrySchedule(output),
             min_interval_seconds=self.min_host_interval_seconds,
             transient_failure_limit=self.transient_failure_limit,
             sleeper=self._sleeper, monotonic=self._monotonic, host_intervals=self.host_intervals,
@@ -162,7 +169,7 @@ class FetchListWorkflow:
                 if cached is not None:
                     self._progress({**started, "cached": True})
                     return {**cached, "status": "delivered"}
-            paused = guard.paused(host)
+            paused = guard.paused(host, doi_reference(value) is not None)
             if paused is not None:
                 return paused
             guard.wait(host)
@@ -174,8 +181,7 @@ class FetchListWorkflow:
             except Exception as exc:
                 # Keep internal pause hints for the guard. Rows only expose public fields.
                 outcome = failure_outcome(exc)
-            guard.record(host, outcome)
-            return outcome
+            return guard.record(host, outcome)
 
         try:
             for index, value in enumerate(inputs, start=1):
@@ -186,7 +192,7 @@ class FetchListWorkflow:
                     # A concurrent move or unreadable file invalidates just this delivery.
                     row = _row(index, value, {"error_code": "contract_error",
                                               "message": "cannot verify delivered files"})
-                ledger.extend((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode())
+                ledger.extend(_ledger_line(row))
                 try:
                     atomic_write_bytes(ledger_path, bytes(ledger))
                     rows.append(row)
@@ -199,13 +205,29 @@ class FetchListWorkflow:
                                 rows.append(row)
                     raise
                 self._progress({"event": "paper_finished", "index": index, "total": total,
-                                "state": row["state"], "error_code": row["error_code"]})
+                                "state": row["state"], "error_code": row["error_code"],
+                                **({"retry_at": row["retry_at"]} if "retry_at" in row else {})})
         except KeyboardInterrupt:
             # Stop during a request, verification, checkpoint or progress notification.
             interrupted = True
         not_attempted = inputs[len(rows):]
         if not rows and not ledger_path.exists():
             atomic_write_bytes(ledger_path, b"")
+        if guard.schedule.hosts and rows:
+            # Only rewrite the final ledger if a later 429 changed an earlier retry.
+            changed = False
+            for row in rows:
+                if row["state"] == "retryable":
+                    value = row["input"]
+                    changed |= guard.refresh_retry(row, input_host(value), doi_reference(value) is not None)
+            if changed:
+                try:
+                    atomic_write_bytes(ledger_path, b"".join(map(_ledger_line, rows)))
+                except KeyboardInterrupt:
+                    # The schedule is already durable. Keep the result aligned with the last
+                    # committed ledger even if Ctrl+C interrupted its final refresh.
+                    interrupted = True
+                    rows = [json.loads(line) for line in ledger_path.read_bytes().splitlines()]
         counts = {state: sum(row["state"] == state for row in rows)
                   for state in ("delivered", "manual_required", "retryable", "contract_error")}
         quoted_output = _command_argument(str(output))
@@ -215,9 +237,11 @@ class FetchListWorkflow:
                         f"--output {quoted_output}"}
             for row in rows if row["state"] == "manual_required"
         ]
+        next_retry = earliest_retry(rows)
+        timing = {"next_retry_at": next_retry} if next_retry else {}
         if counts["retryable"] or not_attempted:
             next_actions.append({
-                "action": "rerun",
+                "action": "rerun", **timing,
                 "reason": ("interrupted" if not_attempted else "retryable"),
                 "message": "rerun the same fetch --input-file command with the same --output "
                            "later; verified papers are not fetched again",
@@ -225,10 +249,11 @@ class FetchListWorkflow:
         return {
             "status": "delivered" if counts["delivered"] == total else "partial",
             "total": total, **counts, "not_attempted": len(not_attempted),
-            "interrupted": interrupted,
+            "interrupted": interrupted, **timing,
             "fetch_ledger": str(ledger_path),
             "items": [{key: row[key] for key in ("index", "input", "state", "error_code",
-                                                  "message", "pdf", "bibtex", "provenance")}
+                                                  "message", "pdf", "bibtex", "provenance",
+                                                  "retry_at") if key in row}
                       for row in rows],
             "next_actions": next_actions,
         }

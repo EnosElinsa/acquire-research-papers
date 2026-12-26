@@ -554,7 +554,8 @@ def dispatch(args, *, application=None) -> dict:
             states = {"delivered": "complete", "manual_required": "user_download",
                       "retryable": "retryable", "contract_error": "failed"}
             items = {r["selection_id"]: {"status": "rate_limited" if r.get("error_code") == "rate_limited"
-                     else states[r["state"]]} for r in rows}
+                     else states[r["state"]], **({"retry_at": r["retry_at"]} if "retry_at" in r else {})}
+                     for r in rows}
             artifacts = [result.acquisition_path, output / "selection-binding.json",
                          result.manual_download_path, result.manual_page_path,
                          result.retryable_path, result.paper_manifest_path, result.manifest_path]
@@ -565,10 +566,12 @@ def dispatch(args, *, application=None) -> dict:
                         and not result.retryable else "pending"),
                     "completed": result.delivered, "pending": len(rows) - result.delivered,
                     "reused_from_prior": result.reused_from_prior,
+                    **({"next_retry_at": result.next_retry_at} if result.next_retry_at else {}),
                     "items": items, "outputs": [str(p) for p in artifacts if p is not None],
                     "next_actions": [{"action": "manual-fetch" if item["status"] == "user_download"
                         else "inspect-source" if item["status"] == "failed" else "resume",
-                        "item": key} for key, item in items.items() if item["status"] != "complete"]}
+                        "item": key, **({"retry_at": item["retry_at"]} if "retry_at" in item else {})}
+                        for key, item in items.items() if item["status"] != "complete"]}
         elif args.command == "export":
             assert output is not None
             atomic_write_bytes(output, _export(sanitize_artifact_value(read_records(args.input)), args.format))

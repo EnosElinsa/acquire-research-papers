@@ -59,6 +59,7 @@ from acquire_research_papers.acquisition.manual_handoff import (
     PdfIdentityMismatch,
 )
 from acquire_research_papers.acquisition.manual_queue import ManualQueueSession
+from acquire_research_papers.acquisition.retry import WORK_DIRECTORY
 from acquire_research_papers.acquisition.router import AdapterRouter
 from acquire_research_papers.artifacts import InvalidPdfError, atomic_write_bytes, sha256_bytes, sha256_file
 from acquire_research_papers.bibliography import BibMissing, MetadataMismatch
@@ -220,6 +221,8 @@ def _check_result_file(
         roots = [args.run]
     elif args.command in {"fetch", "manual-fetch"} or (
             args.command == "acquire" and mode in {"corpus", "selection"}):
+        if inside_directories(target, [args.output / WORK_DIRECTORY]):
+            raise ValueError("--result-file must stay outside the acquisition working directory")
         for file in (LEDGER_FILE, "selection-binding.json", "delivery-manifest.json",
                      "acquisition-manifest.jsonl", "manual-download.csv", "manual-download.html",
                      "retryable-downloads.csv", "paper-manifest.csv"):
@@ -862,7 +865,10 @@ class Application:
             host_intervals=_HOST_INTERVAL_SECONDS,
             progress=progress,
         )
-        return workflow.run(inputs, destination)
+        try:
+            return workflow.run(inputs, destination)
+        except ValueError as exc:
+            raise AmbiguousInput(str(exc)) from exc
 
     def manual_fetch(
         self,
@@ -1085,6 +1091,7 @@ class Application:
             "delivered": ledger.delivered,
             "manual_required": ledger.manual_required,
             "retryable": ledger.retryable,
+            **({"next_retry_at": ledger.next_retry_at} if ledger.next_retry_at else {}),
             "contract_error": ledger.contract_error,
         }
 
@@ -1451,6 +1458,17 @@ def _run_cli(
                 raise ValueError("--preview cannot write a tracked --run")
             if args.background is not None:
                 check_preview_writer(args, args.background, "--background")
+        except (OSError, RuntimeError, ValueError) as exc:
+            _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
+            return 64
+    if args.command in {"fetch", "manual-fetch", "acquire"}:
+        try:
+            output = (args.run / "acquisition" if getattr(args, "acquire_mode", None) == "research"
+                      else args.output)
+            for option in ("run", "background"):
+                writer = getattr(args, option, None)
+                if writer is not None and inside_directories(writer, [output / WORK_DIRECTORY]):
+                    raise ValueError(f"--{option} must stay outside the acquisition working directory")
         except (OSError, RuntimeError, ValueError) as exc:
             _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
             return 64
@@ -1934,6 +1952,7 @@ def _run_cli(
                     "delivered": result.delivered,
                     "manual_required": result.manual_required,
                     "retryable": result.retryable,
+                    **({"next_retry_at": result.next_retry_at} if result.next_retry_at else {}),
                     "contract_error": result.contract_error,
                     "not_retried": result.not_retried,
                     "complete": result.complete,
@@ -1967,6 +1986,8 @@ def _run_cli(
                     "acquisition_pending": result.acquisition_pending,
                     "parsing_pending": result.parsing_pending,
                     "not_retried": result.acquisition.not_retried,
+                    **({"next_retry_at": result.acquisition.next_retry_at}
+                       if result.acquisition.next_retry_at else {}),
                 }
             )
             return 0
@@ -2026,7 +2047,10 @@ def _run_cli(
         outcome = public_outcome(failure_outcome(exc))
         _emit({"status": "error", **outcome})
         return EXIT_CODES[str(outcome["error_code"])]
-    except (RateLimited, MineruRateLimited) as exc:
+    except RateLimited as exc:
+        _emit({"status": "error", **public_outcome(failure_outcome(exc))})
+        return 75
+    except MineruRateLimited as exc:
         _emit({"status": "error", "error_code": "rate_limited", "message": str(exc)})
         return 75
     except NetworkTransient as exc:

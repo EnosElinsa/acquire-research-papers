@@ -22,6 +22,8 @@ The list holds one DOI or official URL per line; blank lines, `#` comments, and 
 
 A non-zero exit carries an `error_code`. Handle it with the result table in [SKILL.md](../SKILL.md#act-on-every-result): `unsupported_adapter` and `access_required` (exit 69) go to `manual-fetch`; `network_transient`, `rate_limited`, and `automation_error` (exit 75) can be retried; `contract_error` (exit 78) is reported. Publisher HTTP errors report only the status and hostname.
 
+In development builds, a usable HTTP 429 `Retry-After` sets a deadline in `.arp-acquisition/retry-after.json` under the batch output. Keep the same output and report `next_retry_at` and per-paper `retry_at` in UTC. Rerun when due. The tool does not start a new job automatically. A doi.org pause covers DOI lookups across publishers. Direct publisher URLs and verified local files remain available. A missing or invalid delay pauses the host only for the current batch.
+
 ## IEEE Xplore
 
 For subscribed IEEE content, use only the named institution profile configured by the current user through `arp config setup ieee`. Assisted access leaves authentication to the user in the dedicated visible browser. A CARSI automatic profile includes the exact CARSI option and IdP entity ID, identity-provider host, and form contract, and may include an official IEEE WAYF URL supplied by the institution. The repository provides no institution name, identity-provider host, form label, credential default, or WAYF default. If the profile is absent or the page contract does not match it, the paper becomes `access_required` and the batch continues; never guess an institution or selector.

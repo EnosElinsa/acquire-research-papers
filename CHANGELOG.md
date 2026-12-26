@@ -4,6 +4,10 @@ All notable changes to this project are recorded here, newest first. Versions fo
 
 ## Unreleased
 
+- Remember HTTP 429 `Retry-After` deadlines across batch reruns in the same output. Report UTC retry times in ledgers, queues and offline previews. A resolver pause covers DOI lookups across publishers while direct links remain available.
+- Check how a saved library plan would affect the current and prior deliveries. Report moves, replacements, occupied or reserved targets and files that would block a fresh output, independently of DOI matches.
+- Resolve each paper's reserved paths once per layout during preflight. Share the checked ledger with the plan comparison and recheck destinations before writing paper files.
+
 - Preview `acquire corpus` and `acquire selection` offline with `--preview`. Reuse the same decisions during execution and detect batch path conflicts before copying papers. Optionally compare DOIs with a saved `--library-plan`.
 - Estimate distinct update requests and affected local copies with `library update --preview`. Skip malformed DOI requests and require a publisher evidence label for PDF hash verification.
 - Count provenance sources consistently despite surrounding whitespace. Exercise research ranking limits, tied scores and empty results with a third synthetic topic.

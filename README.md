@@ -136,6 +136,8 @@ An inaccessible paper stays in the frozen selection and is written to `manual-do
 
 In the development build, use `--preview` to [estimate library updates](https://enoselinsa.github.io/acquire-research-papers/library-and-authors/#preview-library) or [inspect a batch before downloading](https://enoselinsa.github.io/acquire-research-papers/acquisition/#preview-acquisition). You can [reuse verified files in a new selection](https://enoselinsa.github.io/acquire-research-papers/acquisition/#reuse-delivery) with `--reuse-from` and `--reuse-selection`. Before a large IEEE batch, [check one paper](https://enoselinsa.github.io/acquire-research-papers/ieee/#check-one-paper) with your institution profile.
 
+Before organizing delivery folders, [check which files a plan would move or replace](https://enoselinsa.github.io/acquire-research-papers/library-and-authors/#plan-impact). If a service returns HTTP 429 with a usable `Retry-After`, the development build [remembers the retry time](https://enoselinsa.github.io/acquire-research-papers/acquisition/#retry-after) across batch reruns in the same output directory.
+
 ## How literature research actually works
 
 A defensible literature investigation needs more than one keyword query. The skill searches with four complementary passes (direct terminology, mechanism decomposition, citation expansion, and falsification) in an explicit, resumable pipeline:

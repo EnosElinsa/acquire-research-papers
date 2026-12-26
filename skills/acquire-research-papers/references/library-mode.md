@@ -26,6 +26,8 @@ arp library update papers --preview --metadata evidence.json --result-file repor
 
 Preview never fetches metadata or papers and writes no audit or plan. Keep explicit reports and jobs outside the library. Read `summary.fetch_dois` as the distinct requests and `fetch_copies` as local copies affected. Distinguish `review` (identity), `unknown` (version evidence) and `verified` (current citation and a PDF hash match with `publisher_metadata` evidence). Use `--output staging` in place of `--preview` to stage changes. Ordinary updates and `--verify-only` may look up metadata online if `--metadata` is absent. Compare a saved plan with a [batch preview](corpus-mode.md#preview-a-batch-development-build) before applying changes.
 
+With `--library-plan`, review `library_plan.impact.details` for moves, changed hashes and occupied or reserved targets. `scope` identifies the current or prior output and `action_index` starts at zero. Check `directory_conflicts` for imports that would block a fresh delivery directory. Copying from a delivery into a separate library preserves its files. Preview does not apply the plan or certify that it will succeed.
+
 ## Publication versions and dates
 
 Compare `citation_status`, `local_version`, and overall `publication_status` separately. A citation with current volume/issue/pages does not establish the version of its PDF. PDF early-access evidence can make an otherwise current citation pair stale. Exact official PDF-byte hashes can establish a publisher-byte match; absent evidence stays `requires_verification` or `unknown`.

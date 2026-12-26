@@ -338,3 +338,23 @@ def test_preview_detects_concurrent_ledger_update(tmp_path, monkeypatch, capsys)
     assert run_cli(["acquire", "selection", "--selection", str(current.manifest_path),
                     "--output", str(output), "--preview"]) == 64
     assert "changed during preview" in json.loads(capsys.readouterr().out)["message"]
+
+
+def test_preview_resolves_each_papers_targets_once_per_layout(tmp_path, preview, monkeypatch):
+    from acquire_research_papers.acquisition import corpus
+
+    old = freeze(tmp_path / "before", "retained", "removed")
+    new = freeze(tmp_path / "after", "retained", *(f"paper-{i}" for i in range(50)))
+    prior = tmp_path / "prior"
+    CorpusAcquisitionWorkflow(acquirer=deliver).run(old.manifest_path, prior)
+    expected = corpus._expected_paths
+    resolutions = []
+
+    def track(record, root):
+        resolutions.append((root, record.selection_id))
+        return expected(record, root)
+
+    monkeypatch.setattr(corpus, "_expected_paths", track)
+    counts = preview("corpus", new, *reuse(old, prior))["counts"]
+    assert counts["copy"] == 1 and counts["acquire"] == 50
+    assert len(resolutions) == len(set(resolutions)) == len(old.records) + len(new.records)

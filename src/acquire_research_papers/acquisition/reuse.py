@@ -111,12 +111,14 @@ class PriorDelivery:
     root: Path
     selection: SelectionStore
     pairs: dict[str, PriorPair]
+    ledger: dict[str, dict[str, Any]]
 
     def inputs(self) -> list[Path]:
         return [self.selection.selected_path, *(self.root / name for name in SOURCE_FILES),
                 *(path for pair in self.pairs.values() for path in pair.paths.values())]
 
-    def check_counts(self, rows: dict[str, dict[str, Any]]) -> None:
+    def check_counts(self) -> None:
+        rows = self.ledger
         manifest = json.loads((self.root / "delivery-manifest.json").read_bytes())
         counts = {state: sum(row["state"] == state for row in rows.values())
                   for state in ("delivered", "manual_required", "retryable", "contract_error")}

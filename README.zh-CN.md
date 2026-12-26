@@ -136,6 +136,8 @@ arp evidence research --run <research-run> --records <evidence-review.jsonl>
 
 开发版可用 `--preview` [预估论文库更新](https://enoselinsa.github.io/acquire-research-papers/zh/library-and-authors/#preview-library)或[查看本批任务](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#preview-acquisition)。用 `--reuse-from` 和 `--reuse-selection` 可[在新选集中复用已核验的文件](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#reuse-delivery)。批量获取 IEEE 论文前，可用院校档案[先验证一篇论文](https://enoselinsa.github.io/acquire-research-papers/zh/ieee/#check-one-paper)。
 
+整理交付目录前，可先[检查计划会移动或替换哪些文件](https://enoselinsa.github.io/acquire-research-papers/zh/library-and-authors/#plan-impact)。若服务端返回 HTTP 429 和有效的 `Retry-After`，开发版会在同一交付目录中[记住重试时间](https://enoselinsa.github.io/acquire-research-papers/zh/acquisition/#retry-after)，重跑时仍然生效。
+
 ## 文献调研实际如何工作
 
 可靠的文献调研不能只运行一次关键词搜索。skill 使用四轮互补检索（直接术语、机制拆解、引用扩展和主动证伪），并组织成明确分阶段、可恢复的流程：

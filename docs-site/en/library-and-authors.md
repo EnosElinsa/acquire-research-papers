@@ -34,6 +34,26 @@ arp library update papers --preview --metadata evidence.json --result-file repor
 
 Preview writes no audit, staging files or plan. Keep explicit result files and job directories outside the library. To stage replacements, drop `--preview` and provide `--output staging`. Pass the same evidence for a comparable estimate. Ordinary updates and `--verify-only` can look up metadata online when `--metadata` is omitted. You can compare a saved `staging/plan.json` with a [frozen acquisition preview](acquisition.md#preview-acquisition) before applying it.
 
+## Check which deliveries a plan would change {#plan-impact}
+
+**Development build only.** Before applying a saved plan, compare it with the current delivery and optionally a previous one. This example checks both.
+
+```text
+arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json --library-plan staging/plan.json
+```
+
+Check `library_plan.impact` even when no DOI matches. For example, importing a copy into a separate library leaves the source intact. Organizing the delivery in place can move the PDF, BibTeX and provenance away from their recorded paths.
+
+| Field | What to check |
+| --- | --- |
+| `invalidated_files` | Distinct files a move would remove or a replacement would change. |
+| `conflicts` | Occupied or reserved destinations, mismatched hashes and directory conflicts. |
+| `details` | Zero-based `action_index`, `scope` (`output` or `prior`), relative file path, paper and reason. This includes papers removed from the new selection. |
+| `directory_conflicts` | When present, files that would prevent a fresh output from binding to the selection. Choose a separate library directory. |
+| `affected_papers` and `affected_actions` | Distinct selection IDs and plan actions. A move touching both directories counts once. |
+
+The preview compares recorded paths and hashes. It leaves the plan and acquisition decisions unchanged. The apply command performs its own full checks. Keep the original delivery in place if you intend to reuse it.
+
 ## Author bibliographies
 
 ```text

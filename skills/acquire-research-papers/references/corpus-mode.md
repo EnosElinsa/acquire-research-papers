@@ -132,9 +132,9 @@ A rerun requests every undelivered paper again except one whose last attempt was
 arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2 --reuse-from delivery-1 --reuse-selection review-1/selection-manifest.json
 ```
 
-Use `--preview` with `acquire corpus` or `acquire selection`, omitting `--run`. Review `counts` and each paper's `action`, `reason`, target paths and `quarantine` flag. `keep` and `adopt` use files in this output, `copy` uses a verified prior delivery, `defer` and `not_retried` retain manual work, and `acquire` means an attempt is planned. A preview leaves the delivery and ledger untouched. `removed` papers stay in the previous directory.
+Use `--preview` with `acquire corpus` or `acquire selection`, omitting `--run`. Review `counts` and each paper's `action`, `reason`, target paths and `quarantine` flag. `keep` and `adopt` use files in this output, `copy` uses a verified prior delivery, `defer` and `not_retried` retain manual work, and `acquire` means an attempt is planned. A `wait` item has an active `retry_after` limit. Report its UTC `retry_at` and the earliest `next_retry_at` before rerunning. A preview leaves the delivery and ledger untouched. `removed` papers stay in the previous directory.
 
-Optionally compare an existing plan with `--library-plan staging/plan.json`. A DOI match counts file operations and never substitutes for verified delivery. Save results outside all inspected directories. Remove both preview-only flags to proceed with normal acquisition and fresh checks.
+Optionally compare an existing plan with `--library-plan staging/plan.json`. A DOI match counts file operations and never substitutes for verified delivery. Inspect `library_plan.impact` separately for affected papers, invalidated files and conflicts in either output. Save results outside all inspected directories. Remove both preview-only flags to proceed with normal acquisition and fresh checks.
 
 ## Review output
 

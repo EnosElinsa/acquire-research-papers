@@ -22,12 +22,15 @@ from acquire_research_papers.acquisition.manual_handoff import (
     document_from_selection,
     validate_manual_pair,
 )
-from acquire_research_papers.acquisition.outcomes import PAUSE_HOST, failure_outcome
+from acquire_research_papers.acquisition.outcomes import PAUSE_DOI, PAUSE_HOST, failure_outcome
+from acquire_research_papers.acquisition.retry import (
+    WORK_DIRECTORY, RetrySchedule, check_work_directory, earliest_retry, normalized_host,
+)
 from acquire_research_papers.acquisition.reuse import (
     REUSE_KEY, SOURCE_FILES, PriorDelivery, PriorPair, check_reuse_paths,
 )
 from acquire_research_papers.acquisition.router import canonical_landing_url, doi_publisher_host
-from acquire_research_papers.models import DOI_HOSTS, normalize_doi
+from acquire_research_papers.models import DOI_HOSTS, doi_reference, normalize_doi
 from acquire_research_papers.paths import inside_directories, resolve_path
 from acquire_research_papers.resolver import AmbiguousInput
 from acquire_research_papers.run_context import LOCK_FILE, RunContext, RunLocked, lock_state
@@ -53,8 +56,9 @@ MANUAL_PAGE = "manual-download.html"
 @contextmanager
 def _batch_lock(output: Path) -> Iterator[None]:
     """Protect both batch ledgers, independently of an optional --run in this same directory."""
+    check_work_directory(output)
     try:
-        with RunContext(output / ".arp-acquisition").lock():
+        with RunContext(output / WORK_DIRECTORY).lock():
             yield
     except RunLocked as exc:
         raise AmbiguousInput(f"acquisition output in use: {output}; {exc}") from exc
@@ -162,11 +166,20 @@ def _normalize_exact_hosts(values: Iterable[str]) -> frozenset[str]:
 
 
 def _normalized_record_host(record: SelectionRecord) -> str:
-    host = _publisher_host(record).strip().rstrip(".")
+    return normalized_host(_publisher_host(record))
+
+
+def _uses_doi(record: SelectionRecord) -> bool:
+    if not record.official_url:
+        return bool(record.doi)
+    if doi_reference(record.official_url):
+        return True
     try:
-        return host.encode("idna").decode("ascii").casefold()
-    except UnicodeError:
-        return host.casefold()
+        host = urlsplit(record.official_url).hostname or ""
+    except ValueError:
+        return False
+    # acquire_selected may fall back to the frozen DOI for a bare resolver URL.
+    return bool(record.doi and host.casefold().rstrip(".") in DOI_HOSTS)
 
 
 def _expected_paths(record: SelectionRecord, root: Path) -> dict[str, Path]:
@@ -183,22 +196,31 @@ def _expected_paths(record: SelectionRecord, root: Path) -> dict[str, Path]:
     return paths
 
 
-def _check_reservations(selection: SelectionStore, destination: Path) -> None:
+_Targets = dict[str, dict[str, Path]]
+
+
+@dataclass(frozen=True)
+class DeliverySnapshot:
+    ledger: dict[str, dict[str, Any]]
+    targets: _Targets
+
+
+def _check_reservations(selection: SelectionStore, destination: Path) -> _Targets:
     """A valid file hash alone does not guarantee disjoint delivery targets."""
-    seen_ids: set[str] = set()
+    targets: _Targets = {}
     files = (*SOURCE_FILES, MANUAL_PAGE, "manual-download.csv", "retryable-downloads.csv",
              "paper-manifest.csv", LOCK_FILE, "run-context.json")
-    managed = {*files, ".arp-acquisition", INTERRUPTED_DIRECTORY}
+    managed = {*files, WORK_DIRECTORY, INTERRUPTED_DIRECTORY}
     for name in files:
         if (destination / name).is_dir() or (destination / name).is_symlink():
             raise ValueError("a directory or link occupies a reserved acquisition file")
     seen_paths: set[str] = set()
     folders: set[str] = set()
     for record in selection.records:
-        if record.selection_id in seen_ids:
+        if record.selection_id in targets:
             raise ValueError("duplicate selected paper identity")
-        seen_ids.add(record.selection_id)
-        for path in _expected_paths(record, destination).values():
+        paths = targets[record.selection_id] = _expected_paths(record, destination)
+        for path in paths.values():
             relative = path.relative_to(destination)
             key = str(relative).casefold()
             if key in seen_paths or key in folders or relative.parts[0].casefold() in managed:
@@ -211,6 +233,7 @@ def _check_reservations(selection: SelectionStore, destination: Path) -> None:
                     raise ValueError("a file occupies a reserved delivery directory")
                 folders.add(folder)
             seen_paths.add(key)
+    return targets
 
 
 def _read_previous(path: Path, records: tuple[SelectionRecord, ...]) -> dict[str, dict[str, Any]]:
@@ -278,51 +301,40 @@ def _write_json_object(path: Path, value: Mapping[str, Any]) -> None:
     )
 
 
+_MANAGED_REPORTS = frozenset(Path(name) for name in (
+    "acquisition-manifest.jsonl", "manual-download.csv", MANUAL_PAGE,
+    "retryable-downloads.csv", "paper-manifest.csv",
+))
+
+
+def managed_artifact(relative: Path) -> bool:
+    """A file that blocks binding an unclaimed directory, even outside the selection."""
+    name = relative.name.casefold()
+    return relative in _MANAGED_REPORTS or name == "provenance.json" or name.endswith((
+        ".pdf", ".bib", ".provenance.json", ".pdf.partial", ".bib.partial", ".json.partial",
+    ))
+
+
 def _has_unbound_managed_artifacts(
     destination: Path,
-    records: tuple[SelectionRecord, ...],
+    targets: _Targets,
 ) -> bool:
-    managed = (
-        "acquisition-manifest.jsonl",
-        "manual-download.csv",
-        MANUAL_PAGE,
-        "retryable-downloads.csv",
-        "paper-manifest.csv",
-    )
-    if any((destination / name).exists() for name in managed):
+    if not destination.exists():
+        return False
+    if any((destination / name).exists() for name in _MANAGED_REPORTS):
         return True
-    managed_endings = (
-        ".pdf",
-        ".bib",
-        ".provenance.json",
-        ".pdf.partial",
-        ".bib.partial",
-        ".json.partial",
-    )
-    if any(
-        path.is_file()
-        and (
-            path.name.casefold() == "provenance.json"
-            or path.name.casefold().endswith(managed_endings)
-        )
-        for path in destination.rglob("*")
-    ):
+    if any(managed_artifact(path.relative_to(destination)) and path.is_file()
+           for path in destination.rglob("*")):
         return True
-    return any(
-        path.exists()
-        for record in records
-        for path in _expected_paths(record, destination).values()
-    )
+    return any(path.exists() for paths in targets.values() for path in paths.values())
 
 
 def _verified_previous(
-    record: SelectionRecord,
     row: Mapping[str, Any] | None,
-    root: Path,
+    expected: dict[str, Path],
 ) -> bool:
     if not row or row.get("state") != "delivered":
         return False
-    expected = _expected_paths(record, root)
     for kind, path in expected.items():
         recorded = row.get(kind)
         digest = row.get(f"{kind}_sha256")
@@ -340,11 +352,10 @@ def _normalized_identity_text(value: Any) -> str:
 def _verified_manual_import(
     record: SelectionRecord,
     prior: Mapping[str, Any] | None,
-    root: Path,
+    expected: dict[str, Path],
 ) -> dict[str, Any] | None:
     if not prior or prior.get("state") != "manual_required":
         return None
-    expected = _expected_paths(record, root)
     if not all(path.is_file() for path in expected.values()):
         return None
     try:
@@ -412,13 +423,12 @@ def _verified_manual_import(
 def _adopted_delivery(
     record: SelectionRecord,
     prior: Mapping[str, Any] | None,
-    root: Path,
+    expected: dict[str, Path],
 ) -> dict[str, Any] | None:
     """Recognise a complete pair delivered for this selection before its ledger row was saved."""
     if prior and prior.get("state") == "delivered":
         # A recorded delivery whose files no longer verify was changed after delivery.
         return None
-    expected = _expected_paths(record, root)
     if not all(path.is_file() for path in expected.values()):
         return None
     try:
@@ -429,7 +439,7 @@ def _adopted_delivery(
     if not isinstance(provenance, dict) or provenance.get("selection_id") != record.selection_id:
         return None
     if provenance.get("acquisition_method") == "manual_publisher_download":
-        return _verified_manual_import(record, {"state": "manual_required"}, root)
+        return _verified_manual_import(record, {"state": "manual_required"}, expected)
     metadata = provenance.get("metadata")
     if not isinstance(metadata, dict):
         return None
@@ -557,6 +567,7 @@ def _failure_row(record: SelectionRecord, outcome: Mapping[str, Any]) -> dict[st
         "state": normalized_state(outcome),
         "error_code": code,
         "message": _public_message(outcome.get("message")),
+        **({"retry_at": outcome["retry_at"]} if outcome.get("retry_at") else {}),
         "pdf": "",
         "bibtex": "",
         "provenance": "",
@@ -645,6 +656,7 @@ class AcquisitionRunResult:
     # A checklist page with the official link of every manual-download item.
     manual_page_path: Path | None = None
     reused_from_prior: int = 0
+    next_retry_at: str | None = None
 
 
 def _write_acquisition_outputs(
@@ -663,6 +675,7 @@ def _write_acquisition_outputs(
     binding_path = destination / "selection-binding.json"
     manual_rows = [row for row in rows if row["state"] == "manual_required"]
     retryable_rows = [row for row in rows if row["state"] == "retryable"]
+    next_retry_at = earliest_retry(retryable_rows)
     atomic_write_bytes(acquisition_path, _jsonl(rows))
 
     identity_fields = [
@@ -688,7 +701,7 @@ def _write_acquisition_outputs(
     retryable_path = destination / "retryable-downloads.csv"
     _write_csv(
         retryable_path,
-        [*identity_fields, "reason", "message"],
+        [*identity_fields, "reason", "message", "retry_at"],
         [{**row, "reason": row["error_code"]} for row in retryable_rows],
     )
     manual_page_path = destination / MANUAL_PAGE
@@ -743,6 +756,7 @@ def _write_acquisition_outputs(
         "total": len(rows),
         **counts,
         "not_retried": not_retried,
+        **({"next_retry_at": next_retry_at} if next_retry_at else {}),
         "reused_from_prior": reused,
         "complete": complete,
         "acquisition_manifest": acquisition_path.name,
@@ -770,6 +784,7 @@ def _write_acquisition_outputs(
         complete=complete,
         not_retried=not_retried,
         reused_from_prior=reused,
+        next_retry_at=next_retry_at,
         manual_page_path=manual_page_path,
     )
 
@@ -780,12 +795,14 @@ class _HostGuard:
     def __init__(
         self,
         *,
+        schedule: RetrySchedule,
         min_interval_seconds: float,
         transient_failure_limit: int,
         sleeper: Callable[[float], None],
         monotonic: Callable[[], float],
         host_intervals: Mapping[str, float] | None = None,
     ) -> None:
+        self.schedule = schedule
         self.min_interval_seconds = max(0.0, min_interval_seconds)
         # Hosts that ask for a longer crawl delay (for example in robots.txt) get their own.
         self.host_intervals = {host.casefold(): max(0.0, seconds)
@@ -795,11 +812,34 @@ class _HostGuard:
         self._monotonic = monotonic
         self._last_call: dict[str, float] = {}
         self._streak: dict[str, int] = {}
-        self._paused: dict[str, dict[str, str]] = {}
+        self._paused = {host: self._limited(host, deadline)
+                        for host, deadline in schedule.hosts.items()}
 
-    def paused(self, host: str) -> dict[str, str] | None:
+    @staticmethod
+    def _limited(host: str, deadline: str | None) -> dict[str, str]:
+        if deadline:
+            return {"error_code": HOST_PAUSED, "retry_at": deadline,
+                    "message": f"{host} paused after HTTP 429. Retry at or after {deadline}"}
+        return {"error_code": HOST_PAUSED,
+                "message": f"{host} paused for this run after HTTP 429; rerun later"}
+
+    def paused(self, host: str, uses_doi: bool) -> dict[str, str] | None:
         pause = self._paused.get(host)
+        if uses_doi and (not pause or pause.get("retry_at")):
+            resolver = self._paused.get("doi.org")
+            if resolver and (not pause or resolver.get("retry_at") == self.schedule.deadline(host, True)):
+                pause = resolver
         return dict(pause) if pause else None
+
+    def refresh_retry(self, row: dict[str, Any], host: str, uses_doi: bool) -> bool:
+        """Later replies can extend the wait for an earlier paper in the same batch."""
+        deadline = self.schedule.deadline(host, uses_doi)
+        if not deadline or deadline == row.get("retry_at"):
+            return False
+        row["retry_at"] = deadline
+        if row["error_code"] == HOST_PAUSED:
+            row["message"] = f"Paused after HTTP 429. Retry at or after {deadline}"
+        return True
 
     def wait(self, host: str) -> None:
         previous = self._last_call.get(host)
@@ -809,7 +849,7 @@ class _HostGuard:
             if remaining > 0:
                 self._sleeper(remaining)
 
-    def record(self, host: str, outcome: Mapping[str, Any]) -> None:
+    def record(self, host: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
         self._last_call[host] = self._monotonic()
         state = normalized_state(outcome)
         if outcome.get(PAUSE_HOST):
@@ -819,10 +859,13 @@ class _HostGuard:
                 "fix the institution profile or log in, then rerun",
             }
         elif outcome.get("error_code") == "rate_limited":
-            self._paused[host] = {
-                "error_code": HOST_PAUSED,
-                "message": f"{host} paused for this run after HTTP 429; rerun later",
-            }
+            if outcome.get(PAUSE_DOI):
+                # All registrant prefixes use this resolver. Direct links bypass it.
+                host = "doi.org"
+            deadline = self.schedule.record(host, outcome.get("retry_after_seconds"))
+            self._paused[host] = self._limited(host, deadline)
+            if deadline:
+                return {**outcome, "retry_at": deadline}
         elif state == "retryable":
             self._streak[host] = self._streak.get(host, 0) + 1
             if self._streak[host] >= self.transient_failure_limit:
@@ -833,6 +876,7 @@ class _HostGuard:
                 }
         else:
             self._streak[host] = 0
+        return dict(outcome)
 
 
 def _attempt_by_host(
@@ -896,21 +940,16 @@ def acquisition_inputs(
         raise ValueError("acquisition output must be a directory")
     if any(parent.is_file() for parent in destination.parents):
         raise ValueError("a file occupies a parent of the acquisition output")
-    for name in (".arp-acquisition", INTERRUPTED_DIRECTORY):
-        work = destination / name
-        if resolve_path(work) != work or (work.exists() and not work.is_dir()):
-            raise ValueError("invalid acquisition working directory")
-    lock = destination / ".arp-acquisition" / LOCK_FILE
-    if lock.is_dir() or lock.is_symlink():
-        raise ValueError("invalid acquisition lock path")
+    check_work_directory(destination)
+    work = destination / INTERRUPTED_DIRECTORY
+    if resolve_path(work) != work or (work.exists() and not work.is_dir()):
+        raise ValueError("invalid acquisition working directory")
     return selection, destination, source, deferred
 
 
-def read_destination(
-    selection: SelectionStore, destination: Path,
-) -> dict[str, dict[str, Any]]:
+def read_destination(selection: SelectionStore, destination: Path) -> DeliverySnapshot:
     """Read the current binding and ledger. Only an actual run may create them."""
-    _check_reservations(selection, destination)
+    targets = _check_reservations(selection, destination)
     selection_sha256 = str(selection.manifest["selected_sha256"])
     binding_path = destination / "selection-binding.json"
     manifest_path = destination / "delivery-manifest.json"
@@ -944,11 +983,10 @@ def read_destination(
             raise ValueError(
                 "acquisition output belongs to a different frozen selection"
             )
-    elif existing_manifest is None and _has_unbound_managed_artifacts(
-        destination, selection.records
-    ):
+    elif existing_manifest is None and _has_unbound_managed_artifacts(destination, targets):
         raise ValueError("acquisition output contains unbound managed artifacts")
-    return _read_previous(destination / "acquisition-manifest.jsonl", selection.records)
+    ledger = _read_previous(destination / "acquisition-manifest.jsonl", selection.records)
+    return DeliverySnapshot(ledger, targets)
 
 
 @dataclass(frozen=True)
@@ -958,6 +996,7 @@ class AcquisitionDecision:
     reason: str
     row: dict[str, Any] | None = None
     quarantine: bool = False
+    retry_at: str | None = None
 
     @property
     def publisher(self) -> str:
@@ -965,26 +1004,27 @@ class AcquisitionDecision:
 
 
 def acquisition_decisions(
-    selection: SelectionStore, destination: Path, previous: dict[str, dict[str, Any]],
+    selection: SelectionStore, destination: Path, snapshot: DeliverySnapshot,
     deferred: frozenset[str], retry_manual: bool, source: PriorDelivery | None,
+    schedule: RetrySchedule,
 ) -> list[AcquisitionDecision]:
     """Preflight every paper before any copy, quarantine, checkpoint or publisher request."""
     decisions = []
     for record in selection.records:
-        prior = previous.get(record.selection_id)
-        if prior and _verified_previous(record, prior, destination):
+        prior = snapshot.ledger.get(record.selection_id)
+        paths = snapshot.targets[record.selection_id]
+        if prior and _verified_previous(prior, paths):
             decisions.append(AcquisitionDecision(record, "keep", "verified_in_output", prior))
             continue
         interrupted = bool(prior and prior["state"] == IN_PROGRESS_STATE)
-        settled = _verified_manual_import(record, prior, destination) or _adopted_delivery(
-            record, prior, destination
+        settled = _verified_manual_import(record, prior, paths) or _adopted_delivery(
+            record, prior, paths
         )
         if settled is not None:
             if interrupted and prior and REUSE_KEY in prior:
                 settled[REUSE_KEY] = prior[REUSE_KEY]
             decisions.append(AcquisitionDecision(record, "adopt", "verified_local_pair", settled))
             continue
-        paths = _expected_paths(record, destination)
         if any(path.is_dir() for path in paths.values()):
             raise ValueError("a directory occupies a reserved paper file")
         present = any(path.exists() for path in paths.values())
@@ -996,8 +1036,11 @@ def acquisition_decisions(
             decisions.append(AcquisitionDecision(record, "copy", "verified_prior_pair", quarantine=present))
         elif not retry_manual and prior and prior.get(ACCESS_REFUSED) is True:
             decisions.append(AcquisitionDecision(record, "not_retried", "access_refused", prior))
-        elif _normalized_record_host(record) in deferred:
+        elif (host := _normalized_record_host(record)) in deferred:
             decisions.append(AcquisitionDecision(record, "defer", "deferred_host", quarantine=present))
+        elif retry_at := schedule.deadline(host, _uses_doi(record)):
+            decisions.append(AcquisitionDecision(record, "wait", "retry_after",
+                                                 quarantine=present, retry_at=retry_at))
         else:
             reason = "interrupted" if interrupted else "retry" if prior else "no_verified_pair"
             decisions.append(AcquisitionDecision(record, "acquire", reason, quarantine=present))
@@ -1053,8 +1096,12 @@ class CorpusAcquisitionWorkflow:
         source: PriorDelivery | None,
     ) -> AcquisitionRunResult:
         not_retried = 0
-        previous = read_destination(selection, destination)
-        decisions = acquisition_decisions(selection, destination, previous, deferred, retry_manual, source)
+        schedule = RetrySchedule(destination)
+        snapshot = read_destination(selection, destination)
+        previous = snapshot.ledger
+        decisions = acquisition_decisions(
+            selection, destination, snapshot, deferred, retry_manual, source, schedule,
+        )
         selection_sha256 = str(selection.manifest["selected_sha256"])
         binding_path = destination / "selection-binding.json"
         manifest_path = destination / "delivery-manifest.json"
@@ -1087,6 +1134,7 @@ class CorpusAcquisitionWorkflow:
         positions = {record.selection_id: i for i, record in enumerate(selection.records)}
         ledger = [_ledger_line(previous[key]) if key in previous else b"" for key in positions]
         guard = _HostGuard(
+            schedule=schedule,
             min_interval_seconds=self.min_host_interval_seconds,
             transient_failure_limit=self.transient_failure_limit,
             sleeper=self._sleeper,
@@ -1129,19 +1177,23 @@ class CorpusAcquisitionWorkflow:
 
         def attempt(record: SelectionRecord) -> None:
             publisher_host = _normalized_record_host(record)
-            paused = guard.paused(publisher_host)
-            if paused is not None:
-                outcome, attempted = paused, False
-            else:
+            uses_doi = _uses_doi(record)
+            paused = guard.paused(publisher_host, uses_doi)
+            if paused is None:
                 guard.wait(publisher_host)
                 checkpoint(record.selection_id, _in_progress_row(record))
-                try:
-                    outcome = self.acquirer(record, destination)
-                except Exception as exc:
-                    outcome = failure_outcome(exc)
-                guard.record(publisher_host, outcome)
-                attempted = True
-            settled_rows[record.selection_id] = finish(record, outcome, attempted)
+                # Another publisher worker may have received a resolver 429 while we waited.
+                if uses_doi:
+                    paused = guard.paused(publisher_host, uses_doi)
+            if paused is not None:
+                settled_rows[record.selection_id] = finish(record, paused, False)
+                return
+            try:
+                outcome = self.acquirer(record, destination)
+            except Exception as exc:
+                outcome = failure_outcome(exc)
+            outcome = guard.record(publisher_host, outcome)
+            settled_rows[record.selection_id] = finish(record, outcome, True)
 
         # First settle everything that needs no publisher contact, in selection order.
         settled_rows: dict[str, dict[str, Any]] = {}
@@ -1171,6 +1223,11 @@ class CorpusAcquisitionWorkflow:
                 checkpoint(record.selection_id, verified)
                 settled_rows[record.selection_id] = verified
                 continue
+            if decision.action == "wait":
+                paused = guard.paused(decision.publisher, _uses_doi(record))
+                assert paused is not None
+                settled_rows[record.selection_id] = finish(record, paused, False)
+                continue
             if decision.action == "defer":
                 publisher_host = decision.publisher
                 settled_rows[record.selection_id] = finish(record, {
@@ -1188,6 +1245,10 @@ class CorpusAcquisitionWorkflow:
         else:
             _attempt_by_host(to_attempt, attempt, parallel)
         rows = [settled_rows[record.selection_id] for record in selection.records]
+        if schedule.hosts:
+            for record, row in zip(selection.records, rows, strict=True):
+                if row["state"] == "retryable":
+                    guard.refresh_retry(row, _normalized_record_host(record), _uses_doi(record))
 
         return _write_acquisition_outputs(
             destination,
@@ -1207,8 +1268,8 @@ class ManualQueue:
     already_imported: tuple[SelectionRecord, ...]
 
 
-def _finished_ledger(selection: SelectionStore, destination: Path) -> dict[str, dict[str, Any]]:
-    _check_reservations(selection, destination)
+def _finished_ledger(selection: SelectionStore, destination: Path) -> DeliverySnapshot:
+    targets = _check_reservations(selection, destination)
     manifest_path = destination / "delivery-manifest.json"
     binding_path = destination / "selection-binding.json"
     if not manifest_path.is_file() or not binding_path.is_file():
@@ -1241,7 +1302,7 @@ def _finished_ledger(selection: SelectionStore, destination: Path) -> dict[str, 
         row["state"] == IN_PROGRESS_STATE for row in previous.values()
     ):
         raise ValueError("existing acquisition output has an unreadable acquisition manifest")
-    return previous
+    return DeliverySnapshot(previous, targets)
 
 
 def load_prior_delivery(
@@ -1251,27 +1312,28 @@ def load_prior_delivery(
     root = resolve_path(directory)
     old = SelectionStore.load(manifest)
     try:
-        if lock_state(root / ".arp-acquisition")["state"] == "held":
+        if lock_state(root / WORK_DIRECTORY)["state"] == "held":
             raise ValueError("prior acquisition is still running")
         files = [root / name for name in SOURCE_FILES]
         if any(resolve_path(path) != path for path in files):
             raise ValueError("prior delivery has redirected ledger files")
         before = [sha256_file(path) for path in files]
-        ledger = _finished_ledger(old, root)
+        snapshot = _finished_ledger(old, root)
+        ledger = snapshot.ledger
         records = {item.selection_id: item for item in old.records}
         pairs: dict[str, PriorPair] = {}
-        source = PriorDelivery(root, old, pairs)
-        source.check_counts(ledger)
+        source = PriorDelivery(root, old, pairs, ledger)
+        source.check_counts()
         for record in selection.records:
             previous = ledger.get(record.selection_id)
             if not previous or previous["state"] != "delivered":
                 continue
             original = records[record.selection_id]
-            pair = PriorPair(_expected_paths(original, root), previous)
+            pair = PriorPair(snapshot.targets[record.selection_id], previous)
             # A tracked command fingerprints all inputs and outputs before using a
             # cached result. Parse each retained PDF only when the step executes.
             if not inputs_only:
-                if not _verified_previous(original, previous, root):
+                if not _verified_previous(previous, pair.paths):
                     raise ValueError(f"prior delivery no longer verifies for {record.selection_id}")
                 pair.verify(original, record)
             pairs[record.selection_id] = pair
@@ -1286,17 +1348,18 @@ def load_manual_queue(selection_manifest: Path, output: Path) -> ManualQueue:
     """Read the manual-download items of a finished acquisition without changing it."""
     selection = SelectionStore.load(selection_manifest)
     destination = resolve_path(output)
-    ledger = _finished_ledger(selection, destination)
+    snapshot = _finished_ledger(selection, destination)
     waiting: list[SelectionRecord] = []
     imported: list[SelectionRecord] = []
     for record in selection.records:
-        row = ledger[record.selection_id]
+        row = snapshot.ledger[record.selection_id]
         if row.get("state") != "manual_required":
             continue
-        present = [path for path in _expected_paths(record, destination).values() if path.exists()]
+        paths = snapshot.targets[record.selection_id]
+        present = [path for path in paths.values() if path.exists()]
         if not present:
             waiting.append(record)
-        elif _verified_manual_import(record, row, destination) is not None:
+        elif _verified_manual_import(record, row, paths) is not None:
             imported.append(record)
         else:
             raise _unverified_reserved_error(record, destination)
@@ -1312,15 +1375,16 @@ def reconcile_manual_imports(selection_manifest: Path, output: Path) -> Acquisit
 
 
 def _reconcile(selection: SelectionStore, destination: Path) -> AcquisitionRunResult:
-    ledger = _finished_ledger(selection, destination)
+    snapshot = _finished_ledger(selection, destination)
     rows: list[dict[str, Any]] = []
     for record in selection.records:
-        row = dict(ledger[record.selection_id])
-        if row["state"] == "delivered" and not _verified_previous(record, row, destination):
+        row = dict(snapshot.ledger[record.selection_id])
+        paths = snapshot.targets[record.selection_id]
+        if row["state"] == "delivered" and not _verified_previous(row, paths):
             raise ValueError(f"previous delivery no longer verifies: {record.relative_pdf}; "
                              "check the reserved files before reconciling the manual queue")
         if row.get("state") == "manual_required":
-            row = _verified_manual_import(record, row, destination) or row
+            row = _verified_manual_import(record, row, paths) or row
         rows.append(row)
     return _write_acquisition_outputs(
         destination,

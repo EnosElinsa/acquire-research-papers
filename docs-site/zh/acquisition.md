@@ -57,12 +57,13 @@ arp acquire corpus --preview --selection review-2/selection-manifest.json --outp
 | `adopt` | 将核验通过的本地文件补记到账本，例如人工下载的论文。 |
 | `copy` | 从旧交付复制已经核验的文件。 |
 | `acquire` | 排入获取队列。主机暂停或访问权限仍可能影响下载。 |
+| `wait` | 跳过这次请求，等到[已记录的重试时间](#retry-after)后再运行。 |
 | `defer` | 根据 `--defer-host` 转入人工队列。 |
 | `not_retried` | 保留此前的拒绝记录。加 `--retry-manual` 可重新尝试。 |
 
 `removed` 列出本轮移出选集的论文，旧目录仍保留原件。`quarantine: true` 表示正式执行时会移走上次中断留下的文件。若绑定关系、文件或哈希有冲突，请先处理报错。
 
-已有[论文库计划](library-and-authors.md#preview-library)时，可加 `--library-plan staging/plan.json` 对照 DOI。程序校验计划格式和摘要。`matched_papers` 按匹配的 DOI 去重，`matched_actions` 统计相关文件操作数。匹配计划不会触发复制，也不代表暂存文件已核验。
+已有[论文库计划](library-and-authors.md#preview-library)时，可加 `--library-plan staging/plan.json` 对照 DOI。程序校验计划格式和摘要。`matched_papers` 按匹配的 DOI 去重，`matched_actions` 统计相关文件操作数。匹配计划不会触发复制，也不代表暂存文件已核验。另看 `library_plan.impact`，了解[计划会影响哪些文件](library-and-authors.md#plan-impact)。
 
 如需保存 JSON，使用 `--result-file reports/batch.json`，将报告放在检查范围之外。预览时请省略 `--run`。正式执行时移除 `--preview` 和 `--library-plan`。预览不会预留路径，实际执行会重新检查文件。
 
@@ -79,6 +80,20 @@ IEEE 的 PDF 或引用请求超时、浏览器意外失败时，会在五秒后�
 为结果文件取一个独立的文件名，例如 `out/result.json`。文件应放在论文集和研究运行目录之外，避开输入、配置、已下载的文件、下载账本和任务记录。请完整拼写 `--background` 并只传一次。若返回 `started` 且 `metadata_written: false`，进程已经启动。请直接查看任务目录中的进度、输出和退出记录，避免重复启动。
 
 注册库优先使用 DOI。没有 DOI 时，官方链接不同的同名论文会分开保存。已知别名和带页面锚点的链接可以命中同一条记录。打开旧库时会自动补齐链接索引。旧版已覆盖的文件需要重新获取。先前交付的文件通过校验后会保留原有目录布局。
+
+## 遇到 HTTP 429 后何时重试 {#retry-after}
+
+**仅开发版支持。** 批量运行 `fetch --input-file`、`acquire corpus`、`acquire selection` 或 `acquire research` 时，若服务端通过 `Retry-After` 给出正数秒数或未来的 HTTP 日期，工具就会记录重试时间。交付目录中的 `.arp-acquisition/retry-after.json` 只保存主机名和 UTC 时间。研究任务使用运行目录下的 `acquisition` 子目录。请随交付目录保留这个文件。各目录独立记录。
+
+每次重跑会在启动时检查时间。doi.org 限流时，各出版社需要经过该服务的 DOI 请求都会暂停，出版社直链仍可使用。若解析服务和出版社都限流，需等到两者中较晚的重试时间。已核验的本地文件、旧交付中可复制的论文以及其他可访问的主机都会继续处理。`--retry-manual` 可以重试先前遭拒的论文，仍会遵守有效的限流时间。
+
+```text
+arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2
+```
+
+若有论文需要等待，预览会返回 `counts.wait`，并在每篇的 `reason` 中标明 `retry_after`。`retry_at` 是该篇的重试时间，`next_retry_at` 是本批论文中最早的未来重试时间。账本和 `retryable-downloads.csv` 也会逐篇列出时间。例如，`retry_at` 为 `2027-01-01T09:10:00+00:00` 时，可在当天 UTC 09:10 起重跑原命令。其他论文可能还需继续等待。
+
+命令结束后不会自动启动任务。若 429 没有提供有效等待时间，该主机只在本批剩余时间内暂停。若等待记录无法读取，请先检查或恢复文件。请把报告、后台任务和 `--run` 目录放在 `.arp-acquisition` 之外。
 
 ## DOI 清单
 

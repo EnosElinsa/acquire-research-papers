@@ -57,12 +57,13 @@ Read `counts` for the batch and `items` for each paper's reason and target paths
 | `adopt` | Record a verified local pair, for example after a manual download. |
 | `copy` | Copy a verified pair from the previous delivery. |
 | `acquire` | Queue the paper for acquisition. Host pauses or access restrictions can still prevent a download. |
+| `wait` | Skip the request until the [saved retry time](#retry-after). |
 | `defer` | Send the paper to the manual queue because of `--defer-host`. |
 | `not_retried` | Retain an earlier access refusal. Use `--retry-manual` to reconsider it. |
 
 `removed` lists papers left out of the new selection. They stay in the old directory. `quarantine: true` marks interrupted files that an actual run would move aside. If a binding, file or hash conflicts, resolve the error before continuing.
 
-Optionally add `--library-plan staging/plan.json` to compare DOIs with an existing [library plan](library-and-authors.md#preview-library). The check covers the plan format and digest. `matched_papers` counts distinct matching DOIs and `matched_actions` counts their file operations. A match alone never triggers a copy or verifies a staged file.
+Optionally add `--library-plan staging/plan.json` to compare DOIs with an existing [library plan](library-and-authors.md#preview-library). The check covers the plan format and digest. `matched_papers` counts distinct matching DOIs and `matched_actions` counts their file operations. A match alone never triggers a copy or verifies a staged file. Check [which files the plan would change](library-and-authors.md#plan-impact) under `library_plan.impact`.
 
 For a JSON report, use `--result-file reports/batch.json` outside the inspected directories. Omit `--run` during preview. To proceed, remove `--preview` and `--library-plan`. The command will check the files again. The preview reserves no paths.
 
@@ -79,6 +80,20 @@ A command that runs longer than your agent's command timeout can run in its own 
 For a result file, use a separate name such as `out/result.json`. Keep it outside corpus and research run directories, separate from inputs, configuration, delivered artifacts, download ledgers and job files. Use the full `--background` option once. If `started` includes `metadata_written: false`, the process is running. Check its directory for progress, output and exit records. Starting it again can duplicate work.
 
 The registry uses the DOI when available. Otherwise, distinct official URLs keep same-title papers separate. Known URL aliases and fragments share a lookup key. Opening an older registry adds missing URL keys automatically. Re-fetch any files overwritten by an earlier collision. If an existing delivery passes verification, its original layout is reused.
+
+## When to retry after HTTP 429 {#retry-after}
+
+**Development build only.** For `fetch --input-file` and `acquire corpus`, `selection` or `research`, a positive `Retry-After` delay or future HTTP date sets a deadline. The batch saves only hostnames and UTC times in `.arp-acquisition/retry-after.json` inside the delivery directory. Research runs use their `acquisition` subdirectory. Keep this file with the output. Separate outputs have independent schedules.
+
+A rerun checks the deadlines at startup. A pause at doi.org covers DOI lookups across publishers. A direct publisher URL does not need that resolver. If both services have a deadline, the DOI must wait for the later one. Verified local files, copies from earlier deliveries and other available hosts can still proceed. `--retry-manual` reconsiders access refusals and respects active limits.
+
+```text
+arp acquire corpus --preview --selection review-2/selection-manifest.json --output delivery-2
+```
+
+Read `counts.wait` when present. Each waiting item gives `reason` = `retry_after` and `retry_at`. A batch reports `next_retry_at` for the earliest upcoming retry among its items. The ledger and `retryable-downloads.csv` retain per-paper times. For example, with `retry_at` set to `2027-01-01T09:10:00+00:00`, rerun the original command at or after 09:10 UTC. Check later deadlines separately.
+
+The command exits without scheduling a new job. A 429 with no usable delay pauses the host for the remainder of the current batch only. If the saved schedule is unreadable, check or restore it before rerunning. Keep reports, jobs and tracked runs outside `.arp-acquisition`.
 
 ## A list of DOIs
 
