@@ -251,3 +251,16 @@ def test_cli_research_phases_share_a_writer_lock(tmp_path, capsys):
         assert not calls and not root.exists()
     assert run_cli(command, application=app) == 0
     assert calls == ["Planning"]
+
+
+def test_mac_research_lock_covers_path_variants_before_creation(tmp_path, monkeypatch):
+    from acquire_research_papers import cli
+    from acquire_research_papers.paths import AppPaths
+
+    paths = AppPaths.for_root(tmp_path / "data")
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.sys, "platform", "darwin")
+        first = cli._research_context(paths, tmp_path / "Café")
+        other = cli._research_context(paths, tmp_path / "CAFE\u0301")
+    assert first.root == other.root
+    assert not (tmp_path / "Café").exists()

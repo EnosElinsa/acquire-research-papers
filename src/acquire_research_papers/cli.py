@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sys
+import unicodedata
 import uuid
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
@@ -124,9 +125,34 @@ from acquire_research_papers.specs import (
 )
 
 
+def _inside_research_run(target: Path, roots: Sequence[Path]) -> bool:
+    # Resolve links first. Existing ancestors may also alias a run via a
+    # case-insensitive or Unicode-normalizing filesystem.
+    resolved = {root.resolve() for root in roots}
+    if any(target.is_relative_to(root) for root in resolved):
+        return True
+    identities = set()
+    for root in resolved:
+        if root.is_dir():
+            info = root.stat()
+            if info.st_ino:
+                identities.add((info.st_dev, info.st_ino))
+    for parent in target.parents:
+        if parent.is_dir():
+            info = parent.stat()
+            if (info.st_dev, info.st_ino) in identities:
+                return True
+    return False
+
+
 def _research_context(paths: AppPaths, destination: Path) -> RunContext:
     # All CLI phases share a lock, even before the new snapshot directory exists.
-    key = sha256_bytes(os.fsencode(os.path.normcase(destination.resolve())))
+    name = os.path.normcase(destination.resolve())
+    if sys.platform == "darwin":
+        # A missing output has no inode yet. Use the same key before and after
+        # creation for case and normalization aliases on default macOS volumes.
+        name = unicodedata.normalize("NFD", name.casefold())
+    key = sha256_bytes(os.fsencode(name))
     return RunContext(paths.runs / "research-locks" / key)
 
 
@@ -1290,7 +1316,14 @@ def _run_cli(
             _emit({"status": "error", "error_code": "invalid_input",
                    "message": "--result-file must name a file, not a directory"})
             return 64
-        _RESULT_FILE.set(args.result_file.resolve())
+        try:
+            target = args.result_file.resolve()
+            if args.command == "compare" and _inside_research_run(target, args.runs):
+                raise ValueError("--result-file must stay outside every compared research run")
+        except (OSError, RuntimeError, ValueError) as exc:
+            _emit({"status": "error", "error_code": "invalid_input", "message": str(exc)})
+            return 64
+        _RESULT_FILE.set(target)
     if args.version:
         _emit({"name": "acquire-research-papers", "version": __version__})
         return 0

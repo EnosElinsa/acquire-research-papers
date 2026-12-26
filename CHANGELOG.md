@@ -2,6 +2,11 @@
 
 All notable changes to this project are recorded here, newest first. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0 a minor release can change behavior, so read its entry before updating. Every release is published with its wheel, skill ZIP, and `SHA256SUMS` on the [releases page](https://github.com/EnosElinsa/acquire-research-papers/releases).
 
+## Unreleased
+
+- Compare consecutive research snapshots offline with `arp compare research --run run-1 --run run-2`. Repeat `--run` for each extension. The report separates papers entering and leaving the ranking, changes to retained papers, search routes, sources and saturation signals. New extensions bind the parent's discovery files, and earlier extensions explicitly report limited lineage.
+- Research commands on macOS use one writer lock for case and Unicode normalization variants of a run path.
+
 ## 0.18.0 — 2026-12-26
 
 - Extend a research search with `discover research --brief wider.yaml --extend RUN`. Each follow-up records its parent, merges and reranks in-scope candidates, and retries failed requests without changing the original review. Search reports now flag empty results and preserve growth warnings across partial extensions.

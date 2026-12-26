@@ -15,8 +15,8 @@ from acquire_research_papers.artifacts import (
 from acquire_research_papers.discovery.contracts import CandidateMetadata
 from acquire_research_papers.research.state import (
     claim_ids,
-    load_candidate_packets,
     read_run_manifest,
+    run_packets,
     update_run_manifest,
     validate_record,
 )
@@ -73,8 +73,7 @@ class ResearchReviewWorkflow:
     def run(self, root: Path, decisions_path: Path) -> ResearchReviewResult:
         destination = root.resolve()
         run = read_run_manifest(destination)
-        snapshot = destination / str(run["candidates_file"])
-        packets = load_candidate_packets(snapshot)
+        packets = run_packets(destination, run)
         reviewed_path = destination / "reviewed-research.jsonl"
         manifest_path = destination / "research-review.json"
         decisions: dict[str, dict[str, Any]] = {}

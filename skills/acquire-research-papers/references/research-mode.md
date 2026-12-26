@@ -28,6 +28,8 @@ Run `arp discover research --brief <wider.yaml> --extend <research-run>` with th
 
 Candidates are filtered by the current scope and reranked with the new results. Check `follow_up` for retained, added and displaced papers (`dropped_by_limit`), along with reused and attempted request counts. Matching successful requests are reused. Failed requests, new terms and changed request depths are searched again. Empty, truncated and older snapshots without verified history cannot suppress requests. Omit `--extend` to refresh all sources or replace the candidate set.
 
+To explain a change across searches, use `arp compare research --run <first> --run <second> [--run <third>]` in extension order. This offline command checks the hashes and returns adjacent `steps` with `added`, `removed` and `changed` papers. Inspect removal reasons, rank shifts, source and route changes, and before/after search signals. If needed, save JSON via `--result-file` outside all run directories. Respect `limited_route_detail` and `lineage: brief_and_candidates_only`. Older links cannot distinguish runs with identical briefs and candidates. Never infer a query from a pass name, equate a removal with an exclusion decision, or skip review of retained papers.
+
 ## Review the snapshot
 
 Discovery writes an immutable `research-candidates.jsonl` snapshot, `citation-graph.json`, and `research-run.json`. Do not edit them. Review every candidate and write one JSONL decision per packet using `schemas/research-review-decision.schema.json`, preserving `candidate_id` and `candidate_sha256`. Run:

@@ -70,6 +70,22 @@ arp review research --run run-2 --decisions run-2-decisions.jsonl
 
 请保留 PDF、解析后的 Markdown 和评审文件。证据导入会核对磁盘上的两份文件，并要求全文清单与选集逐篇对应。再次导入时还会检查证据清单和已验证的评审记录。如果解析缓存过期，请重新运行 `acquire research`，复核内容变化后再提交证据。
 
+## 比较检索快照 {#compare-searches}
+
+开发版 CLI 支持比较同一研究问题的多轮检索。按时间从早到晚传入至少两个连续快照。每个 `--run` 都指向对应轮次的运行目录。
+
+```text
+arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.json
+```
+
+命令只读取本地发现阶段的文件，输出 JSON。可选的 `--result-file` 必须位于所有输入目录之外。`steps` 中每项对应相邻两轮。论文如果第二轮跌出、第三轮回归，两次变化都会保留。
+
+- 先看 `counts`。`added` 和 `removed` 按候选 ID 统计进出排名的论文。`outside_scope` 表示超出筛选范围，`dropped_by_limit` 表示受候选数量上限影响。补充 DOI 后论文的候选 ID 可能变化。
+- `changed` 列出保留论文的前后排名、变化的元数据字段、来源、查询词和引用图路径。排名从 1 开始，各类变化可以重叠。比如一篇论文由第 5 名升到第 2 名且新增一条查询路径，`reranked` 和 `routes_changed` 各计一次。
+- 对照 `signals_before` 和 `signals_after` 查看检索上限、来源失败等信号。缺少可核验的记录时显示 `null`。如果查询只能追溯到检索类别或路径 ID，`limited_route_detail` 为真。
+
+新一轮扩展会记录上轮 brief、候选文件和可用的检索文件哈希。0.18.0 生成的扩展只记录 brief 和候选文件哈希，报告标记 `lineage: brief_and_candidates_only`。这时，若不同轮次的两份文件内容完全相同，需要自行确认顺序。比较结果不会继承评审决定。
+
 ## 参考
 
 完整的 Agent 契约（包括评审和证据记录的 schema）见 [skill 的 research 参考](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/research-mode.md)。

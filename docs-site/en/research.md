@@ -70,6 +70,22 @@ The CLI reuses successful requests with matching provider, scope, terms or graph
 
 Keep the PDF, parsed Markdown and review files available. Evidence import checks both files on disk and requires one full-text entry per selected paper. Later imports also verify the evidence manifest and previously validated reviews. If a parse has expired, run `acquire research` again and review any changed text before importing evidence.
 
+## Compare searches {#compare-searches}
+
+Available in the development CLI. Give at least two consecutive snapshots of the same question, oldest first. Use the actual directories returned by `--extend`.
+
+```text
+arp compare research --run run-1 --run run-2 --run run-3 --result-file changes.json
+```
+
+Comparison reads local discovery files only. The optional result file must be outside all input directories. The command prints JSON. Each entry in `steps` describes one transition, so a paper that leaves in round two and returns in round three appears in both transitions.
+
+- Read `counts` first. `added` and `removed` count candidate IDs entering or leaving the saved ranking. A removal can reflect `outside_scope` or `dropped_by_limit`. A newly assigned DOI can change an ID.
+- For retained papers, inspect `changed` for one-based `before_rank` and `after_rank`, changed metadata fields, added or removed sources, keyword queries and graph paths. Counts for these changes overlap. A move from rank 5 to 2 with a new query counts once in `reranked` and once in `routes_changed`.
+- Compare `signals_before` and `signals_after` to check limits and provider failures. A missing verified record gives `null`. Pass names or route IDs without verified query text set `limited_route_detail`.
+
+New extensions bind the parent's brief, candidates and available discovery file hashes. A 0.18.0 extension reports `lineage: brief_and_candidates_only`. Identical briefs and candidates from different runs cannot be distinguished with these older links. Check the order yourself in that case. Comparison never carries review decisions forward.
+
 ## Reference
 
 The [skill's research reference](https://github.com/EnosElinsa/acquire-research-papers/blob/main/skills/acquire-research-papers/references/research-mode.md) holds the complete agent-facing contract, including the review and evidence record schemas.

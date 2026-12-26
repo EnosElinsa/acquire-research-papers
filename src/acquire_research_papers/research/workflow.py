@@ -209,7 +209,7 @@ class ResearchDiscoverer:
         return f"{getattr(function, '__qualname__', type(function).__name__)}:{index}"
 
     @staticmethod
-    def _in_scope(
+    def in_scope(
         candidate: CandidateMetadata,
         scope: Mapping[str, object],
     ) -> bool:
@@ -278,7 +278,7 @@ class ResearchDiscoverer:
         attempts = 0
         if prior:
             for candidate in prior.candidates:
-                if not self._in_scope(candidate, research_scope):
+                if not self.in_scope(candidate, research_scope):
                     continue
                 key = candidate_identity(candidate)
                 discovered[key] = candidate
@@ -344,7 +344,7 @@ class ResearchDiscoverer:
                     continue
                 completed.add(token)
                 for candidate in searched:
-                    if not self._in_scope(candidate, research_scope):
+                    if not self.in_scope(candidate, research_scope):
                         continue
                     key = candidate_identity(candidate)
                     returned.add(key)
@@ -425,7 +425,7 @@ class ResearchDiscoverer:
                         continue
                     completed.add(token)
                     for candidate in expanded:
-                        if not self._in_scope(candidate, research_scope):
+                        if not self.in_scope(candidate, research_scope):
                             continue
                         key = candidate_identity(candidate)
                         returned.add(key)
@@ -497,6 +497,7 @@ class ResearchDiscoverer:
         follow_up = None
         if prior:
             follow_up = {
+                "parent_discovery_sha256": prior.discovery_hash,
                 "parent_brief_sha256": prior.brief_hash,
                 "parent_candidates_sha256": prior.candidates_hash,
                 "parent_candidates": len(prior.candidates),

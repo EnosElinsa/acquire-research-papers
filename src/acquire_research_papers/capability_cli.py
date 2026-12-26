@@ -126,6 +126,11 @@ def register(subparsers, *, discover_modes, review_modes, evidence_modes, acquir
     export.add_argument("--input", type=Path, required=True)
     export.add_argument("--format", choices=["json", "csv", "markdown"], required=True)
     _output_options(export)
+    compare = subparsers.add_parser("compare", help="compare saved research snapshots offline")
+    modes = compare.add_subparsers(dest="compare_mode", required=True)
+    research = modes.add_parser("research", help="compare consecutive --extend snapshots")
+    research.add_argument("--run", type=Path, dest="runs", action="append", required=True,
+                          metavar="RUN", help="repeat for each snapshot, oldest first (at least two)")
     run = subparsers.add_parser("run", help="inspect a lightweight capability run")
     modes = run.add_subparsers(dest="run_mode", required=True)
     status = modes.add_parser("status")
@@ -133,7 +138,8 @@ def register(subparsers, *, discover_modes, review_modes, evidence_modes, acquir
 
 
 def handles(args) -> bool:
-    return (args.command in {"metadata", "collection", "verify", "parse", "selection", "run", "export"}
+    return (args.command in {"compare", "metadata", "collection", "verify", "parse",
+                             "selection", "run", "export"}
         or (args.command == "review" and args.review_mode == "import")
         or (args.command == "discover" and args.discover_mode == "candidates")
         or (args.command == "evidence" and args.evidence_mode == "validate")
@@ -274,6 +280,10 @@ def _export(records: list[dict], format: str) -> bytes:
 
 
 def dispatch(args, *, application=None) -> dict:
+    if args.command == "compare":
+        from acquire_research_papers.research.comparison import compare_research
+        return compare_research(args.runs)
+
     from acquire_research_papers import configuration_commands as config
     from acquire_research_papers.cli import Application
     paths = application.paths if application else config.runtime_paths()

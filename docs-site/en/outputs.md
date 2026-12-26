@@ -10,6 +10,7 @@ Read the CLI result for current status, counts, next actions and available paths
 | Corpus review | Reviewed candidates, `selected-papers.jsonl`, selection and review manifests | `pending-review.csv` stays hash-bound, including an empty completed queue |
 | Corpus acquisition | Acquisition ledger, selection binding, delivery manifest and official pairs | `paper-manifest.csv`; manual/retry queues only when nonempty |
 | Research discovery | `research-plan.json`, `research-candidates.jsonl`, `citation-graph.json`, `search-saturation.json`, `research-run.json` | No evidence/gap reports at this stage |
+| [Research comparison](research.md#compare-searches) | Keep each input snapshot intact | JSON with one step per consecutive pair, optionally saved outside the runs with `--result-file` |
 | Research review / full text | Reviewed decisions, frozen selection, phase manifests, `full-text-manifest.jsonl` and internal parse cache | Nonempty review/download queues; status separates acquisition from parsing |
 | Research evidence | `validated-evidence-reviews.jsonl` and `research-evidence.json` | One `reports/report.md`; `--export-csv` adds `papers.csv` and `claim-coverage.csv` |
 | Author bibliography | `author-discovery.json` with source/identity/date evidence | `report.md`; `--export-csv` adds `author-discovery.csv` |

@@ -10,6 +10,7 @@
 | Corpus 复核 | 复核决定、`selected-papers.jsonl`、选集和复核 manifest | `pending-review.csv` 受哈希绑定，完成后仍保留空队列 |
 | Corpus 获取 | 获取账本、选集绑定、交付 manifest 和正式文件对 | `paper-manifest.csv`；人工/重试队列仅在非空时生成 |
 | Research 发现 | `research-plan.json`、`research-candidates.jsonl`、`citation-graph.json`、`search-saturation.json`、`research-run.json` | 此阶段不生成证据或 gap 报告 |
+| [检索快照比较](research.md#compare-searches) | 保留各轮输入快照 | JSON 逐对列出相邻两轮的差异，可用 `--result-file` 将结果保存在运行目录之外 |
 | Research 复核 / 全文 | 复核决定、冻结选集、阶段 manifest、`full-text-manifest.jsonl` 和内部解析缓存 | 非空复核/下载队列；状态区分获取与解析阻塞 |
 | Research 证据 | `validated-evidence-reviews.jsonl`、`research-evidence.json` | 一份 `reports/report.md`；`--export-csv` 增加 `papers.csv`、`claim-coverage.csv` |
 | 作者文献 | 含来源、身份、日期证据的 `author-discovery.json` | `report.md`；`--export-csv` 增加 `author-discovery.csv` |

@@ -87,6 +87,14 @@ def load_candidate_packets(path: Path) -> tuple[dict[str, Any], ...]:
     return tuple(packets)
 
 
+def run_packets(root: Path, manifest: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
+    packets = load_candidate_packets(root / manifest["candidates_file"])
+    count = manifest.get("candidate_count")
+    if type(count) is not int or count != len(packets):
+        raise ValueError("research candidate count mismatch")
+    return packets
+
+
 def read_run_manifest(root: Path) -> dict[str, Any]:
     resolved_root = root.resolve()
     path = resolved_root / "research-run.json"

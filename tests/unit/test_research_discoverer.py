@@ -74,7 +74,7 @@ def test_research_venue_scope_unescapes_entities_and_accepts_presets_and_issns()
                                  evidence_fields=("title",), doi=f"10.1109/{key}",
                                  provenance={"source": "crossref", "issn": issn})
 
-    in_scope = ResearchDiscoverer._in_scope
+    in_scope = ResearchDiscoverer.in_scope
     comst = {"venues": ["IEEE Communications Surveys & Tutorials"]}
     assert in_scope(paper("a", "IEEE Communications Surveys &amp; Tutorials"), comst)
     assert in_scope(paper("b", "IEEE Robotics &amp; Automation Magazine"), {"venues": ["RAM"]})
@@ -366,7 +366,7 @@ def test_the_scope_check_applies_type_doi_prefix_and_title_terms() -> None:
 
     scope = {"publication_types": ["review"], "doi_prefixes": ["10.1109"],
              "title_terms": ["path planning|navigation"]}
-    in_scope = ResearchDiscoverer._in_scope
+    in_scope = ResearchDiscoverer.in_scope
     assert in_scope(paper("Robot Navigation: A Review", "10.1109/a"), scope)
     assert not in_scope(paper("Robot Navigation: A Review", "10.1016/a"), scope)
     assert not in_scope(paper("Robot Navigation With Learned Maps", "10.1109/b"), scope)

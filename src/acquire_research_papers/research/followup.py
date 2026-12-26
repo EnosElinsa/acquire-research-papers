@@ -4,11 +4,23 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from acquire_research_papers.artifacts import sha256_bytes
 from acquire_research_papers.discovery.contracts import CandidateMetadata
-from acquire_research_papers.research.state import canonical_json, load_candidate_packets, read_run_manifest
+from acquire_research_papers.research.state import canonical_json, read_run_manifest, run_packets
+
+
+def discovery_hash(manifest: Mapping[str, Any]) -> str:
+    """Bind the immutable discovery inputs, including any earlier link in saturation.
+
+    Review, acquisition and evidence updates leave these fields unchanged.
+    """
+    return sha256_bytes(canonical_json({
+        key: manifest.get(key)
+        for key in ("brief_sha256", "candidates_sha256", "research_plan_sha256",
+                    "citation_graph_sha256", "search_saturation_sha256")
+    }))
 
 
 def request_id(*parts: object) -> str:
@@ -22,6 +34,7 @@ class PriorDiscovery:
     completed: frozenset[str]
     brief_hash: str
     candidates_hash: str
+    discovery_hash: str
     saturation: dict[str, Any] | None
 
     @classmethod
@@ -31,9 +44,7 @@ class PriorDiscovery:
         for key in ("question_type", "research_question"):
             if previous.get(key) != brief.get(key):
                 raise ValueError(f"follow-up requires the same {key}")
-        packets = load_candidate_packets(root / manifest["candidates_file"])
-        if len(packets) != manifest.get("candidate_count"):
-            raise ValueError("research candidate count mismatch")
+        packets = run_packets(root, manifest)
         # Old runs have no verified request history. Keep their candidates but repeat
         # the calls. Truncated runs likewise cannot vouch for the discarded results.
         completed: frozenset[str] = frozenset()
@@ -53,4 +64,5 @@ class PriorDiscovery:
             if not isinstance(saturation, dict):
                 raise ValueError("invalid search saturation record")
         return cls(tuple(CandidateMetadata.from_dict(p["candidate"]) for p in packets),
-                   completed, manifest["brief_sha256"], manifest["candidates_sha256"], saturation)
+                   completed, manifest["brief_sha256"], manifest["candidates_sha256"],
+                   discovery_hash(manifest), saturation)
