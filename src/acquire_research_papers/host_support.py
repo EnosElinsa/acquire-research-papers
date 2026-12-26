@@ -218,7 +218,7 @@ def dispatch(args: argparse.Namespace) -> dict:
     report = {
         "checked_at": datetime.now(timezone.utc).isoformat(), "host": args.host,
         "platform": _platform_information(),
-        "python": {"version": platform.python_version(), "supported": sys.version_info >= (3, 11)},
+        "python": {"version": platform.python_version(), "supported": sys.version_info >= (3, 11, 5)},
         "runtime": {"version": __version__, "status": "imported"},
         "skill": _skill(path), "schemas": _schemas(),
         "host_executable": _host_executable(args.host, check_version=args.check_host_version),

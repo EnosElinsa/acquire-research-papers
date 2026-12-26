@@ -48,9 +48,10 @@ def test_public_repository_metadata_is_complete() -> None:
     assert "Topic :: Scientific/Engineering" in project["classifiers"]
     assert project["urls"]["Repository"].endswith("/acquire-research-papers")
     from packaging.requirements import Requirement
-    pdf = next(req for req in map(Requirement, project["dependencies"]) if req.name == "pypdf")
-    assert "6.21.3" not in pdf.specifier
-    assert "6.21.4" in pdf.specifier and "7.2.0" in pdf.specifier
+    dependencies = {req.name: req.specifier for req in map(Requirement, project["dependencies"])}
+    assert "7.1.0" not in dependencies["pypdf"] and "7.2.0" in dependencies["pypdf"]
+    assert "3.0.4" not in dependencies["soupsieve"] and "4.0.0" in dependencies["soupsieve"]
+    assert project["requires-python"] == ">=3.11.5"
     force_include = configuration["tool"]["hatch"]["build"]["targets"]["wheel"][
         "force-include"
     ]

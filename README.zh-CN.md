@@ -6,7 +6,7 @@
 [![Weekly source check](https://github.com/EnosElinsa/acquire-research-papers/actions/workflows/source-check.yml/badge.svg)](https://github.com/EnosElinsa/acquire-research-papers/actions/workflows/source-check.yml)
 [![Docs](https://github.com/EnosElinsa/acquire-research-papers/actions/workflows/docs.yml/badge.svg)](https://enoselinsa.github.io/acquire-research-papers/zh/)
 [![Release](https://img.shields.io/github/v/release/EnosElinsa/acquire-research-papers)](https://github.com/EnosElinsa/acquire-research-papers/releases/latest)
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/)
+[![Python 3.11.5+](https://img.shields.io/badge/Python-3.11.5%2B-3776AB.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/EnosElinsa/acquire-research-papers/blob/main/LICENSE)
 
 Acquire Research Papers 是一个 Agent skill 和确定性命令行工具，用来获取论文和管理本地论文库。Codex、Claude Code、Kiro IDE 和 Kiro CLI 共用同一个 skill：
@@ -53,7 +53,7 @@ Acquire Research Papers 是一个 Agent skill 和确定性命令行工具，用�
 npx skills add EnosElinsa/acquire-research-papers --skill acquire-research-papers -a codex -g
 ```
 
-需要 Python 3.11+ 和 [uv](https://docs.astral.sh/uv/)。使用安装器返回的实际 skill 目录；默认共享目录通常是 `~/.agents/skills/acquire-research-papers`：
+需要 Python 3.11.5+ 和 [uv](https://docs.astral.sh/uv/)。使用安装器返回的实际 skill 目录；默认共享目录通常是 `~/.agents/skills/acquire-research-papers`：
 
 ```powershell
 $skill = Join-Path $env:USERPROFILE ".agents/skills/acquire-research-papers"

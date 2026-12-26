@@ -18,7 +18,7 @@ arp config status
 
 `--agent-host` is the same option as `--host`; use it where the host's shell refuses command lines containing `--host` (Kiro). Every command accepts `--result-file <path>`, which writes the printed JSON result to that file as well, for hosts whose shell tool loses stdout.
 
-Python 3.11+ and `uv` are required. The standard-library launcher installs the release wheel pinned in `runtime.json` after verifying its SHA-256, in a cache outside the skill; no source checkout is needed. A matching local release wheel may be supplied through `ARP_LOCAL_WHEEL` for isolated validation. See [host installation](references/hosts.md) for host paths and checked support limits.
+Python 3.11.5+ and `uv` are required. The standard-library launcher installs the release wheel pinned in `runtime.json` after verifying its SHA-256, in a cache outside the skill; no source checkout is needed. A matching local release wheel may be supplied through `ARP_LOCAL_WHEEL` for isolated validation. See [host installation](references/hosts.md) for host paths and checked support limits.
 
 IEEE, MinerU, Elsevier, Semantic Scholar, and OpenAlex are optional and independent; configure only the capability the current task needs, with `arp config setup <provider>` or by letting the user edit the file shown by `arp config path`. Never ask for secret values in chat or command arguments. Legacy DPAPI installations stay legacy until an explicit `arp config migrate --from dpapi`. See [credentials and cache](references/credentials-and-cache.md); for IEEE access, select the user's named institution profile and read [configuration](references/configuration.md). Stored configuration and historical checks do not prove current subscription or API entitlement.
 

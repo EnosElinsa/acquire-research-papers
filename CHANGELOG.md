@@ -8,7 +8,7 @@ All notable changes to this project are recorded here, newest first. Versions fo
 - Candidate searches now retain completed venue/year coverage on resume. When a source returns a mix of successful and failed keyword queries, only failed queries repeat. Duplicate queries are skipped.
 - Fixed a race when the last parallel search finishes during polling. Reject non-finite provider timeouts.
 - List downloads record malformed URLs and unreadable delivered files as individual errors, preserve the last ledger on immediate interruption, and serialize each row once while keeping atomic checkpoints.
-- Allow pypdf 7 alongside supported 6.x versions. Refresh the development lock, including pypdf 7.4.2 and httpx 0.29.0.
+- Require patched parser versions (pypdf 7.2.0+ and Soup Sieve 4.x). Python 3.11 users need 3.11.5 or later for Soup Sieve. Refresh the development lock, including pypdf 7.4.2 and httpx 0.29.0.
 
 ## 0.17.0 — 2026-11-06
 

@@ -4,7 +4,7 @@ The same `SKILL.md`, references, templates, schemas, launcher, and fixed wheel a
 
 ## Install the exported skill
 
-Resolve the actual installed directory rather than assuming a host tool name. Python 3.11+ and uv are required by the portable launcher. `agents/openai.yaml` supplies Codex presentation metadata and is harmless to other hosts; it does not change the shared workflow.
+Resolve the actual installed directory rather than assuming a host tool name. Python 3.11.5+ and uv are required by the portable launcher. `agents/openai.yaml` supplies Codex presentation metadata and is harmless to other hosts; it does not change the shared workflow.
 
 Fresh launcher caches use the platform cache base plus `acquire-research-papers/runtimes/`. Existing `Codex/runtimes/acquire-research-papers/` caches at that platform base are reused in place for compatibility; no copy or conversion is performed. `ARP_RUNTIME_ROOT` explicitly overrides either choice. The launcher still validates the wheel hash and installed marker before reuse. This runtime cache is separate from `ARP_CONFIG_ROOT` and `ARP_DATA_ROOT`.
 

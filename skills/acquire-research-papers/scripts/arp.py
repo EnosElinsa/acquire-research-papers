@@ -112,8 +112,8 @@ def prepare_runtime(manifest_path: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if sys.version_info < (3, 11):
-        print("Python 3.11 or newer is required", file=sys.stderr)
+    if sys.version_info < (3, 11, 5):
+        print("Python 3.11.5 or newer is required", file=sys.stderr)
         return 2
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:

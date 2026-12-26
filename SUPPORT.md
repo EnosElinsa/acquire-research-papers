@@ -4,7 +4,7 @@ Start with the [English guide](README.md), [中文指南](README.zh-CN.md), [rel
 
 ## Installation and updates
 
-- Use Python 3.11+ and uv. The standard `npx skills` installer also needs Node.js/npm; manual ZIP installation avoids that installer requirement. IEEE browser access needs Windows, PowerShell, and Node.js.
+- Use Python 3.11.5+ and uv. The standard `npx skills` installer also needs Node.js/npm; manual ZIP installation avoids that installer requirement. IEEE browser access needs Windows, PowerShell, and Node.js.
 - Copy only the folder inside the skill ZIP. A source-code archive is for development. Preserve any existing Git checkout and install the thin skill into a different directory.
 - The launcher normally downloads a fixed GitHub release wheel and verifies `runtime.json`. A digest mismatch is an integrity failure: re-download the published asset and compare `SHA256SUMS`; do not edit the expected hash to bypass the check.
 - `ARP_LOCAL_WHEEL` must point to the exact matching wheel, not a differently rebuilt file with the same version. A local wheel does not itself provide all dependencies for offline installation.
